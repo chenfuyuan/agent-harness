@@ -160,7 +160,7 @@ def smart_symlink_target(src: Path, link_parent: Path) -> str:
     try:
         if home_real in src_real.parents and (parent_real == home_real or home_real in parent_real.parents):
             rel = os.path.relpath(src_real, parent_real)
-            if not rel.startswith("../../../../../"):
+            if not rel.startswith("../../../../../../"):
                 return rel
     except ValueError:
         pass
@@ -1010,6 +1010,7 @@ def iter_target_projects(explicit_dir: str | None) -> list[Path]:
 
 LINES_STATE_FILE = "ws-lines.json"
 LINES_LOCK_FILE = "ws-lines.lock"
+DEFAULT_WORKTREES_DIRNAME = "worktrees"
 LINE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$")
 RESERVED_LINE_NAMES = {"main", "master", "head", "develop", "dev", "trunk"}
 SHARED_LOCAL_FILES = (".env", ".env.local", "deploy/.env", ".mcp.json", ".codex/config.toml")
@@ -1051,6 +1052,26 @@ def wire_worktree_harness(main_proj: Path, wt: Path) -> tuple[list[str], list[st
     return linked, shared
 
 
+def resolve_line_storage(main_repo: Path) -> tuple[Path | None, Path]:
+    """解析新开发线的存放父目录，返回 `(统一工作树根目录或None, 当前仓库的工作树父目录)`。
+
+    默认收口在 `<主仓父目录>/worktrees/<主仓名>/`，可通过环境变量 `WS_WORKTREES_DIR` 指定统一根目录；
+    若默认目录恰与主仓自身同名，则安全回退为旧版同级 `<主仓名>-lines/`。
+    """
+    main_real = main_repo.resolve()
+    env_root = os.environ.get("WS_WORKTREES_DIR", "").strip()
+    if env_root:
+        wt_root = Path(env_root).expanduser().resolve()
+        if wt_root == main_real or main_real in wt_root.parents:
+            raise WsError(f"环境变量 WS_WORKTREES_DIR ({wt_root}) 不能指向主仓库或其内部目录。")
+        return wt_root, wt_root / main_repo.name
+
+    default_root = (main_repo.parent / DEFAULT_WORKTREES_DIRNAME).resolve()
+    if default_root == main_real:
+        return None, (main_repo.parent / f"{main_repo.name}-lines").resolve()
+    return default_root, default_root / main_repo.name
+
+
 def link_shared_local_files(main_proj: Path, wt: Path) -> list[str]:
     """将主仓库中未入库但已被 .gitignore 忽略的本机配置（如 .env、.mcp.json）软链至并行工作树。"""
     shared: list[str] = []
@@ -1059,7 +1080,16 @@ def link_shared_local_files(main_proj: Path, wt: Path) -> list[str]:
         dst = wt / rel
         if not (src.is_file() or src.is_symlink()):
             continue
-        if dst.exists() or dst.is_symlink():
+        if dst.is_symlink():
+            if dst.exists():
+                continue
+            # 工作树目录迁移后相对软链深度可能变化，自动修复指向主仓同路径的断链
+            raw_target = os.readlink(dst).replace("\\", "/")
+            if raw_target.endswith(f"/{main_proj.name}/{rel}") or raw_target == str(src.resolve()):
+                dst.unlink()
+            else:
+                continue
+        elif dst.exists():
             continue
         rel_path = Path(rel)
         if rel_path.parent != Path(".") and not rel_path.parts[0].startswith("."):
@@ -1530,7 +1560,9 @@ def preflight_line_rm_writable(main_repo: Path, wt_path: Path, canonical_name: s
     if os.name != "posix" or not hasattr(os, "geteuid") or os.geteuid() == 0:
         return
     targets = [wt_path / ".git", wt_path]
-    if wt_path.parent != wt_path and wt_path.parent.name == f"{main_repo.name}-lines":
+    _, repo_lines_dir = resolve_line_storage(main_repo)
+    legacy_lines_dir = (main_repo.parent / f"{main_repo.name}-lines").resolve()
+    if wt_path.parent != wt_path and wt_path.parent.resolve() in (repo_lines_dir.resolve(), legacy_lines_dir):
         targets.append(wt_path.parent)
     for target in targets:
         if not target.exists():
@@ -1556,13 +1588,23 @@ def inspect_orphan_worktree(
     """核验不在 git worktree list 中的残留目录是否符合半删孤儿工作树安全自愈条件。"""
     if canonical_name not in raw_reg or not LINE_NAME_RE.match(canonical_name):
         return False, []
-    lines_dir = main_repo.parent / f"{main_repo.name}-lines"
-    expected_raw = lines_dir / canonical_name
-    if lines_dir.is_symlink() or expected_raw.is_symlink():
-        return False, []
+    wt_root, repo_lines_dir = resolve_line_storage(main_repo)
+    legacy_lines_dir = main_repo.parent / f"{main_repo.name}-lines"
+    candidates: list[tuple[Path | None, Path, Path]] = [
+        (wt_root, repo_lines_dir, repo_lines_dir / canonical_name),
+        (None, legacy_lines_dir, legacy_lines_dir / canonical_name),
+    ]
     if not wt_path.is_dir() or wt_path.is_symlink():
         return False, []
-    if wt_path.resolve() != expected_raw.resolve():
+    wt_resolved = wt_path.resolve()
+    matched_candidate = False
+    for root_dir, lines_dir, expected_raw in candidates:
+        if (root_dir is not None and root_dir.is_symlink()) or lines_dir.is_symlink() or expected_raw.is_symlink():
+            continue
+        if wt_resolved == expected_raw.resolve():
+            matched_candidate = True
+            break
+    if not matched_candidate:
         return False, []
 
     dot_git = wt_path / ".git"
@@ -1840,7 +1882,8 @@ def cmd_line_new(args):
         entries = parse_worktree_entries(main_repo)
         reg = read_lines_registry(common_git_dir, main_repo, entries)
         branch_name = f"line/{name}"
-        wt_path = (main_repo.parent / f"{main_repo.name}-lines" / name).resolve()
+        _, repo_lines_dir = resolve_line_storage(main_repo)
+        wt_path = (repo_lines_dir / name).resolve()
 
         if (
             name in reg
@@ -2546,12 +2589,24 @@ def cmd_line_rm(args):
                 if rm_res.returncode != 0:
                     raise WsError(f"移除工作树失败：{rm_res.stderr.strip() or rm_res.stdout.strip()}")
             lines_parent = wt_path.parent
-            if lines_parent.name == f"{main_repo.name}-lines":
+            wt_root, repo_lines_dir = resolve_line_storage(main_repo)
+            legacy_lines_dir = (main_repo.parent / f"{main_repo.name}-lines").resolve()
+            if lines_parent.resolve() in (repo_lines_dir.resolve(), legacy_lines_dir):
                 try:
                     if not any(lines_parent.iterdir()):
                         lines_parent.rmdir()
                 except OSError:
                     pass
+                if (
+                    wt_root is not None
+                    and lines_parent.resolve() == repo_lines_dir.resolve()
+                    and not os.environ.get("WS_WORKTREES_DIR", "").strip()
+                ):
+                    try:
+                        if wt_root.is_dir() and not any(wt_root.iterdir()):
+                            wt_root.rmdir()
+                    except OSError:
+                        pass
 
         subprocess.run(["git", "worktree", "prune"], cwd=str(main_repo), capture_output=True)
         if has_branch:

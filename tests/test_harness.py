@@ -1283,7 +1283,7 @@ class HarnessTestSuite(unittest.TestCase):
             "--slice", "design/slices/01a-overlays.md", "--scope", "src/overlays",
         ])
         self.assertEqual(l1.returncode, 0, l1.stderr)
-        wt_a = self.tmp_path / "crypto-app-lines" / "01a-overlays"
+        wt_a = self.tmp_path / "worktrees" / "crypto-app" / "01a-overlays"
         self.assertTrue(wt_a.is_dir())
         self.assertTrue((wt_a / "design" / "slices" / "01a-overlays.md").is_file())
         self.assertFalse(slice_a.exists(), "未入库切片单应迁入开发线工作树以免日后快进合流冲突")
@@ -1314,7 +1314,7 @@ class HarnessTestSuite(unittest.TestCase):
             "--slice", "design/slices/01b-exec.md", "--scope", "src/exec",
         ])
         self.assertEqual(l2.returncode, 0, l2.stderr)
-        wt_b = self.tmp_path / "crypto-app-lines" / "01b-exec"
+        wt_b = self.tmp_path / "worktrees" / "crypto-app" / "01b-exec"
         self.assertTrue((wt_b / "design" / "slices" / "01b-exec.md").is_file())
         self.assertEqual(self.run_cmd(["git", "status", "--porcelain"], cwd=proj).stdout, "")
 
@@ -1387,7 +1387,8 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(sync_b.returncode, 0, sync_b.stdout + sync_b.stderr)
         self.assertTrue((proj / "src" / "exec" / "order.py").is_file())
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "rm", "01b-exec", str(proj)]).returncode, 0)
-        self.assertFalse((self.tmp_path / "crypto-app-lines").exists(), "最后一条线收掉后空父目录应自动清理")
+        self.assertFalse((self.tmp_path / "worktrees" / "crypto-app").exists(), "最后一条线收掉后空项目目录应自动清理")
+        self.assertFalse((self.tmp_path / "worktrees").exists(), "所有项目均无活跃线时默认空 worktrees 根目录应自动清理")
 
     def test_17_ws_line_adversarial_security_and_edge_cases(self):
         proj = self.tmp_path / "adv-app"
@@ -1440,7 +1441,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 2) 开启与主仓子目录同名的开发线 `api`（含 .codex/config.toml 软链继承）
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "api", str(proj)]).returncode, 0)
-        wt_api = self.tmp_path / "adv-app-lines" / "api"
+        wt_api = self.tmp_path / "worktrees" / "adv-app" / "api"
         self.assertTrue((wt_api / ".codex" / "config.toml").is_symlink())
 
         # 从已获批的 build 子工作树跨目录触碰 design 主仓：开新线/解锁主仓须 ask，直接 shell 写主仓源码须 deny
@@ -1500,7 +1501,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 4) B3/W6 变基冲突中断（detached HEAD）时 check / sync / rm 全链路保护
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "conflict-line", str(proj)]).returncode, 0)
-        wt_cf = self.tmp_path / "adv-app-lines" / "conflict-line"
+        wt_cf = self.tmp_path / "worktrees" / "adv-app" / "conflict-line"
         (wt_cf / "api" / "base.py").write_text("BASE = 999\n", encoding="utf-8")
         self.run_cmd(["git", "add", "api/base.py"], cwd=wt_cf)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: line change base"], cwd=wt_cf).returncode, 0)
@@ -1563,7 +1564,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 2) 在并行开发线中修改代码、签发全量凭证、合入主仓、收掉开发线，并在主仓追加纯文档/设计提交：凭证依然有效
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-ci", str(proj)]).returncode, 0)
-        wt = self.tmp_path / "ci-quota-app-lines" / "feat-ci"
+        wt = self.tmp_path / "worktrees" / "ci-quota-app" / "feat-ci"
         (wt / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
         rec_ok = self.run_cmd(["python3", str(WS_BIN), "check", str(wt), "--record-full"])
         self.assertEqual(rec_ok.returncode, 0, rec_ok.stdout + rec_ok.stderr)
@@ -1698,7 +1699,7 @@ class HarnessTestSuite(unittest.TestCase):
         finally:
             busy_sock.close()
 
-        wt = self.tmp_path / "preview-app-lines" / "feat-ui"
+        wt = self.tmp_path / "worktrees" / "preview-app" / "feat-ui"
         main_env = self.run_cmd(["python3", str(WS_BIN), "line", "env", str(proj)])
         self.assertEqual(main_env.returncode, 0, main_env.stderr)
         self.assertIn("WS_LINE_NAME=''", main_env.stdout)
@@ -1983,7 +1984,7 @@ class HarnessTestSuite(unittest.TestCase):
         fast_ls = self.run_cmd(["python3", str(WS_BIN), "line", "list", str(proj)]).stdout
         self.assertIn("lane=fast", fast_ls)
 
-        wt = self.tmp_path / "gardener-app-lines" / "fix-rules"
+        wt = self.tmp_path / "worktrees" / "gardener-app" / "fix-rules"
         (wt / ".gitignore").write_text(
             ((wt / ".gitignore").read_text(encoding="utf-8") if (wt / ".gitignore").exists() else "")
             + ".hypothesis/\n",
@@ -2011,7 +2012,7 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "chore: lock design"], cwd=proj).returncode, 0)
 
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-ro", str(proj)]).returncode, 0)
-        wt = self.tmp_path / "preflight-app-lines" / "feat-ro"
+        wt = self.tmp_path / "worktrees" / "preflight-app" / "feat-ro"
         (wt / "src" / "app.py").write_text("VAL = 2\n", encoding="utf-8")
         self.run_cmd(["git", "add", "-A"], cwd=wt)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: update val"], cwd=wt).returncode, 0)
@@ -2095,7 +2096,8 @@ class HarnessTestSuite(unittest.TestCase):
         rm_ok = self.run_cmd(["python3", str(WS_BIN), "line", "rm", "feat-ro", str(proj)])
         self.assertEqual(rm_ok.returncode, 0, rm_ok.stderr)
         self.assertFalse(wt.exists())
-        self.assertFalse((self.tmp_path / "preflight-app-lines").exists())
+        self.assertFalse((self.tmp_path / "worktrees" / "preflight-app").exists())
+        self.assertFalse((self.tmp_path / "worktrees").exists())
         self.assertNotEqual(self.run_cmd(["git", "show-ref", "--verify", "--quiet", "refs/heads/line/feat-ro"], cwd=proj).returncode, 0)
 
     def test_23_ws_line_rm_orphan_directory_recovery_and_fail_closed(self):
@@ -2111,7 +2113,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 1) 构造已合流并沉淀但 git worktree remove 半途失败留下的孤儿目录
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "half-del", str(proj)]).returncode, 0)
-        wt = self.tmp_path / "orphan-app-lines" / "half-del"
+        wt = self.tmp_path / "worktrees" / "orphan-app" / "half-del"
         (wt / "src" / "mod.py").write_text("X = 2\n", encoding="utf-8")
         self.run_cmd(["git", "add", "-A"], cwd=wt)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: mod"], cwd=wt).returncode, 0)
@@ -2152,7 +2154,7 @@ class HarnessTestSuite(unittest.TestCase):
         rm_heal = self.run_cmd(["python3", str(WS_BIN), "line", "rm", "half-del", str(proj)])
         self.assertEqual(rm_heal.returncode, 0, rm_heal.stderr)
         self.assertFalse(wt.exists())
-        self.assertFalse((self.tmp_path / "orphan-app-lines").exists())
+        self.assertFalse((self.tmp_path / "worktrees" / "orphan-app").exists())
         self.assertNotEqual(self.run_cmd(["git", "show-ref", "--verify", "--quiet", "refs/heads/line/half-del"], cwd=proj).returncode, 0)
         reg_clean = json.loads((proj / ".git" / "ws-lines.json").read_text(encoding="utf-8"))
         self.assertNotIn("half-del", reg_clean.get("lines", {}))
@@ -2161,7 +2163,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 2) 孤儿目录含额外文件但显式传入 --discard（且已合流沉淀）时允许自愈清理
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "half-discard", str(proj)]).returncode, 0)
-        wt2 = self.tmp_path / "orphan-app-lines" / "half-discard"
+        wt2 = self.tmp_path / "worktrees" / "orphan-app" / "half-discard"
         (wt2 / "src" / "mod.py").write_text("X = 3\n", encoding="utf-8")
         self.run_cmd(["git", "add", "-A"], cwd=wt2)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: mod 3"], cwd=wt2).returncode, 0)
@@ -2173,7 +2175,7 @@ class HarnessTestSuite(unittest.TestCase):
         rm_disc = self.run_cmd(["python3", str(WS_BIN), "line", "rm", "half-discard", str(proj), "--discard"])
         self.assertEqual(rm_disc.returncode, 0, rm_disc.stderr)
         self.assertFalse(wt2.exists())
-        self.assertFalse((self.tmp_path / "orphan-app-lines").exists())
+        self.assertFalse((self.tmp_path / "worktrees" / "orphan-app").exists())
 
     def test_24_ws_line_rm_docker_permission_gate_and_skip_docker(self):
         proj = self.tmp_path / "docker-app"
@@ -2187,7 +2189,7 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "chore: lock design"], cwd=proj).returncode, 0)
 
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-dk", str(proj)]).returncode, 0)
-        wt = self.tmp_path / "docker-app-lines" / "feat-dk"
+        wt = self.tmp_path / "worktrees" / "docker-app" / "feat-dk"
         (wt / "src" / "app.py").write_text("D = 2\n", encoding="utf-8")
         self.run_cmd(["git", "add", "-A"], cwd=wt)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: d2"], cwd=wt).returncode, 0)
@@ -2244,7 +2246,7 @@ class HarnessTestSuite(unittest.TestCase):
 
         # 4) daemon 未启动（默认 stub_bin_dir）仍保持静默跳过
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-nodm", str(proj)]).returncode, 0)
-        wt_nodm = self.tmp_path / "docker-app-lines" / "feat-nodm"
+        wt_nodm = self.tmp_path / "worktrees" / "docker-app" / "feat-nodm"
         (wt_nodm / "src" / "app.py").write_text("D = 3\n", encoding="utf-8")
         self.run_cmd(["git", "add", "-A"], cwd=wt_nodm)
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: d3"], cwd=wt_nodm).returncode, 0)
@@ -2268,7 +2270,7 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(self.run_cmd(["git", "commit", "-m", "chore: lock design"], cwd=proj).returncode, 0)
 
         self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "biz-distill", str(proj)]).returncode, 0)
-        wt = self.tmp_path / "distill-scope-app-lines" / "biz-distill"
+        wt = self.tmp_path / "worktrees" / "distill-scope-app" / "biz-distill"
 
         # 1) 构造损坏的母仓 playbooks 目录（缺 INDEX.md）：ws learn check 必须拦截母仓，但业务线 ws line distill 不应被母仓阻塞
         broken_pb = self.tmp_path / "broken-playbooks"
@@ -2297,6 +2299,89 @@ class HarnessTestSuite(unittest.TestCase):
         tpl_txt = (HUB / "harness" / "templates" / "acceptance-report.html").read_text(encoding="utf-8")
         self.assertIn("本业务仓沉淀", tpl_txt)
         self.assertIn("母仓 agent-harness 通用候选", tpl_txt)
+
+    def test_26_ws_line_worktrees_root_env_and_legacy_compat(self):
+        proj = self.tmp_path / "layout-app"
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "init", str(proj), "--mode", "build"]).returncode, 0)
+        (proj / "src").mkdir()
+        (proj / "deploy").mkdir()
+        (proj / "src" / "app.py").write_text("V = 1\n", encoding="utf-8")
+        (proj / "deploy" / ".env.example").write_text("KEY=demo\n", encoding="utf-8")
+        (proj / "deploy" / ".env").write_text("KEY=secret-local\n", encoding="utf-8")
+        self.run_cmd(["git", "add", "-A"], cwd=proj)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: init"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "mode", "design", str(proj)]).returncode, 0)
+        self.run_cmd(["git", "add", "AGENTS.md"], cwd=proj)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "chore: lock design"], cwd=proj).returncode, 0)
+
+        # 1) WS_WORKTREES_DIR 指向主仓内部必须拦截；指向外部目录时按 <root>/<repo>/<line> 落盘且收线保留用户根目录
+        bad_env = {"WS_WORKTREES_DIR": str(proj / ".worktrees")}
+        bad_res = self.run_cmd(["python3", str(WS_BIN), "line", "new", "nested", str(proj)], env_override=bad_env)
+        self.assertNotEqual(bad_res.returncode, 0)
+        self.assertIn("不能指向主仓库或其内部目录", bad_res.stderr)
+
+        custom_root = self.tmp_path / "custom-wt-root"
+        custom_root.mkdir()
+        custom_env = {"WS_WORKTREES_DIR": str(custom_root)}
+        ok_custom = self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-env", str(proj)], env_override=custom_env)
+        self.assertEqual(ok_custom.returncode, 0, ok_custom.stderr)
+        wt_custom = custom_root / "layout-app" / "feat-env"
+        self.assertTrue(wt_custom.is_dir())
+        self.assertTrue((wt_custom / "deploy" / ".env").is_symlink())
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "line", "rm", "feat-env", str(proj)], env_override=custom_env).returncode,
+            0,
+        )
+        self.assertFalse((custom_root / "layout-app").exists())
+        self.assertTrue(custom_root.is_dir(), "显式指定的 WS_WORKTREES_DIR 根目录不应被自动删除")
+
+        # 2) 工作树迁移后若相对共享软链（如 deploy/.env）断链，ws link 应自动修复
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "feat-move", str(proj)]).returncode, 0)
+        wt_move = self.tmp_path / "worktrees" / "layout-app" / "feat-move"
+        env_link = wt_move / "deploy" / ".env"
+        env_link.unlink()
+        env_link.symlink_to("../../../layout-app/deploy/.env")
+        self.assertTrue(env_link.is_symlink() and not env_link.exists())
+        link_res = self.run_cmd(["python3", str(WS_BIN), "link", str(proj)])
+        self.assertEqual(link_res.returncode, 0, link_res.stderr)
+        self.assertTrue(env_link.is_symlink() and env_link.exists())
+        self.assertEqual(env_link.read_text(encoding="utf-8"), "KEY=secret-local\n")
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "rm", "feat-move", str(proj)]).returncode, 0)
+        self.assertFalse((self.tmp_path / "worktrees").exists())
+
+        # 3) 兼容旧版 <repo>-lines/<line>：存量工作树与孤儿残留均可通过 ws line rm 正常收线并清掉空 -lines 目录
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "line", "new", "legacy-wt", str(proj)]).returncode, 0)
+        new_wt = self.tmp_path / "worktrees" / "layout-app" / "legacy-wt"
+        legacy_dir = self.tmp_path / "layout-app-lines"
+        legacy_dir.mkdir()
+        legacy_wt = legacy_dir / "legacy-wt"
+        self.assertEqual(
+            self.run_cmd(["git", "worktree", "move", str(new_wt), str(legacy_wt)], cwd=proj).returncode,
+            0,
+        )
+        shutil.rmtree(self.tmp_path / "worktrees")
+        reg_file = proj / ".git" / "ws-lines.json"
+        reg_data = json.loads(reg_file.read_text(encoding="utf-8"))
+        reg_data["lines"]["legacy-wt"]["path"] = str(legacy_wt.resolve())
+        reg_file.write_text(json.dumps(reg_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # 模拟旧位置半删孤儿目录
+        shutil.rmtree(proj / ".git" / "worktrees" / "legacy-wt")
+        for child in list(legacy_wt.iterdir()):
+            if child.name in {".git", "CLAUDE.md", "AGENTS.md", ".agents", ".claude"}:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+        rm_legacy = self.run_cmd(["python3", str(WS_BIN), "line", "rm", "legacy-wt", str(proj)])
+        self.assertEqual(rm_legacy.returncode, 0, rm_legacy.stderr)
+        self.assertFalse(legacy_dir.exists(), "兼容清理旧版 <repo>-lines 空目录")
+
+        # 4) 同名防撞：若仓库自身恰叫 worktrees，则安全回退到 worktrees-lines
+        ws_mod = self.load_ws_module()
+        wt_root_fb, repo_dir_fb = ws_mod.resolve_line_storage(self.tmp_path / "worktrees")
+        self.assertIsNone(wt_root_fb)
+        self.assertEqual(repo_dir_fb, (self.tmp_path / "worktrees-lines").resolve())
 
 
 if __name__ == "__main__":

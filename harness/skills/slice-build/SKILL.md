@@ -28,7 +28,7 @@ description: >-
 2. **用户选定后的定稿、原型复核、挑刺与开线分流**：
    - 待用户明确回复选定方案（或组合微调）后 → 若本片涉及 UI 变更且既有原型按全功能终态绘制，或本片仅落部分能力/新增核心状态维度，**不机械跳过原型**，先与用户确认是否微调 `design/prototype/` 并在浏览器预览满意 → 按 [templates.md](./references/templates.md) 将选定方案、核心代码架构与取舍理由落盘至 `design/slices/NN-<slug>.md`，将切片状态更新为 **`approved`** → 调用 `adversarial-review` 做开工前挑刺（Builder Check，核对 `SYSTEM.md` + `TECH.md` 零硬伤） → 按阶段分流：
      - **首片地基 `Slice 00`（仓库尚无初始提交）**：在主目录运行 `<Hub-Ref>/bin/ws mode build --slice design/slices/00-foundation.md` 落地全栈底座；验收通过并经用户确认完成**首次基线提交（Initial Commit）**后，将主目录切回 `ws mode design` 守门。
-     - **后续切片 `Slice 01+` 与多需求并行（默认开线，`ws line new` 硬校验 `approved` 状态）**：主目录保持干净 `Mode: design` 只做设计与合并；运行 `<Hub-Ref>/bin/ws line new <slug> --slice design/slices/NN-<slug>.md [--scope <独占目录>...]`（若项目自带 `scripts/line` 则优先用项目脚本；**若切片缺失或仍为 `proposed/draft` 未拍板状态，`ws line new` 将硬性拦截开线**），自动在 `../<项目>-lines/<slug>` 创建 `line/<slug>` 工作树、迁入未入库切片单保持主仓干净、软链 `.env` 与三端门禁钩子并写入工作树本地 `Mode: build`。多线并行期间可用 `ws line list` / `ws line check` 检查文件碰撞。
+     - **后续切片 `Slice 01+` 与多需求并行（默认开线，`ws line new` 硬校验 `approved` 状态）**：主目录保持干净 `Mode: design` 只做设计与合并；运行 `<Hub-Ref>/bin/ws line new <slug> --slice design/slices/NN-<slug>.md [--scope <独占目录>...]`（若项目自带 `scripts/line` 则优先用项目脚本；**若切片缺失或仍为 `proposed/draft` 未拍板状态，`ws line new` 将硬性拦截开线**），自动在 `../worktrees/<项目>/<slug>`（支持 `WS_WORKTREES_DIR` 覆盖）创建 `line/<slug>` 工作树、迁入未入库切片单保持主仓干净、软链 `.env` 与三端门禁钩子并写入工作树本地 `Mode: build`。多线并行期间可用 `ws line list` / `ws line check` 检查文件碰撞。
 
 ## 2. 首次进入 Build 必做：`Slice 00`（架构守卫落地与日常真用入口）
 
