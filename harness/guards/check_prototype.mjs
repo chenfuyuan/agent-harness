@@ -3,14 +3,15 @@
  * 零模板绑定的通用原型检查器（Template-Free Prototype Checker）
  *
  * 用法：
- *   node check_prototype.mjs <原型目录或具体 .html 文件> [--shots <截图输出目录>] [--all]
+ *   node check_prototype.mjs <原型目录或具体 .html 文件> [--shots <截图输出目录>] [--all] [--viewport mobile|desktop|tablet|<WxH>]
  *
  * 特点：
- * - 不假设任何固定菜单结构（兼容全屏座舱、无限画布、命令流或单栏页面）；
+ * - 不假设任何固定菜单结构（兼容全屏座舱、无限画布、命令流、移动端 390px 视口或单栏页面）；
  * - 传入目录时：若有 index.html 默认测入口（传 `--all` 则测全部 HTML）；若处于主屏比稿期（尚无 index.html，如 variant-a/b.html），自动检查目录下所有 .html 文件；
+ * - 视口优先级：CLI `--viewport` > 页面 `window.PROTO_SPEC.viewport` > 默认 `desktop`（1440×900）；移动视口（宽 ≤500px）额外提醒过小触控按钮；
  * - 若页面挂载了 dev-overlay.js，自动遍历所有注册的 `views × states` 组合；同时检查本地资源与站内锚点断链；
  * - 硬错误（返回码 1）：JS 运行期异常、空页面崩溃、断掉的本地静态资源或站内锚点；
- * - 务实可用性提醒（不卡 2px 像素细节）：视口级严重横向溢出、控制台 console.error、明显冗余的框套框嵌套；
+ * - 务实可用性提醒（不卡 2px 像素细节）：视口级严重横向溢出、控制台 console.error、明显冗余的框套框嵌套、移动端过小触控目标；
  * - 带 `--shots` 时自动隐藏悬浮胶囊输出纯净全页截图，供人眼与 AI 进行审美 `distill` 检视。
  */
 import { chromium } from 'playwright-core';
@@ -18,9 +19,41 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const VIEWPORT_PRESETS = {
+  desktop: { width: 1440, height: 900 },
+  mobile: { width: 390, height: 844 },
+  tablet: { width: 834, height: 1194 },
+};
+
+function parseViewport(spec) {
+  if (!spec) return null;
+  if (typeof spec === 'string') {
+    const key = spec.trim().toLowerCase();
+    if (VIEWPORT_PRESETS[key]) return { ...VIEWPORT_PRESETS[key] };
+    const m = key.match(/^(\d{3,4})x(\d{3,4})$/);
+    if (m) {
+      const width = Number(m[1]);
+      const height = Number(m[2]);
+      if (width >= 240 && width <= 3840 && height >= 240 && height <= 3840) {
+        return { width, height };
+      }
+    }
+    return null;
+  }
+  if (typeof spec === 'object') {
+    const width = Number(spec.width);
+    const height = Number(spec.height);
+    if (Number.isFinite(width) && Number.isFinite(height) && width >= 240 && width <= 3840 && height >= 240 && height <= 3840) {
+      return { width: Math.round(width), height: Math.round(height) };
+    }
+  }
+  return null;
+}
+
 const rawArgs = process.argv.slice(2);
 let shotsDir = '';
 let checkAllHtml = false;
+let cliViewportArg = '';
 const positional = [];
 
 for (let i = 0; i < rawArgs.length; i += 1) {
@@ -29,14 +62,25 @@ for (let i = 0; i < rawArgs.length; i += 1) {
     i += 1;
   } else if (rawArgs[i] === '--all') {
     checkAllHtml = true;
+  } else if (rawArgs[i] === '--viewport') {
+    cliViewportArg = rawArgs[i + 1] || '';
+    i += 1;
+  } else if (rawArgs[i].startsWith('--viewport=')) {
+    cliViewportArg = rawArgs[i].slice('--viewport='.length);
   } else {
     positional.push(rawArgs[i]);
   }
 }
 
+const cliViewport = cliViewportArg ? parseViewport(cliViewportArg) : null;
+if (cliViewportArg && !cliViewport) {
+  console.error(`无效的 --viewport 参数：${cliViewportArg}（支持 mobile / desktop / tablet 或 <宽>x<高>，如 390x844）`);
+  process.exit(2);
+}
+
 const targetArg = positional[0];
 if (!targetArg) {
-  console.error('用法：node check_prototype.mjs <原型目录或 .html 文件> [--shots <截图目录>] [--all]');
+  console.error('用法：node check_prototype.mjs <原型目录或具体 .html 文件> [--shots <截图目录>] [--all] [--viewport mobile|desktop|tablet|<WxH>]');
   process.exit(2);
 }
 
@@ -102,7 +146,8 @@ let totalCombos = 0;
 
 for (const entryHtml of htmlEntries) {
   const fileLabel = path.basename(entryHtml);
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  let activeViewport = cliViewport ? { ...cliViewport } : { ...VIEWPORT_PRESETS.desktop };
+  const page = await browser.newPage({ viewport: activeViewport });
 
   page.on('pageerror', (err) => {
     problems.push(`[${fileLabel}] 运行期脚本异常：${err.message}`);
@@ -116,6 +161,17 @@ for (const entryHtml of htmlEntries) {
   const baseUrl = pathToFileURL(entryHtml).href;
   await page.goto(baseUrl, { waitUntil: 'load' });
   await page.waitForTimeout(200);
+
+  if (!cliViewport) {
+    const specViewport = await page.evaluate(() => (window.PROTO_SPEC ? window.PROTO_SPEC.viewport : null));
+    const parsedSpecViewport = parseViewport(specViewport);
+    if (parsedSpecViewport) {
+      activeViewport = parsedSpecViewport;
+      await page.setViewportSize(activeViewport);
+      await page.waitForTimeout(100);
+    }
+  }
+  const isMobileViewport = activeViewport.width <= 500;
 
   // 检查本地静态资源（script/link/img/a）与站内锚点断链
   const linkAudit = await page.evaluate(() => {
@@ -169,7 +225,7 @@ for (const entryHtml of htmlEntries) {
       }, { view: v, state: s });
       await page.waitForTimeout(120);
 
-      const check = await page.evaluate(() => {
+      const check = await page.evaluate((mobileMode) => {
         const root = document.querySelector('main, #app') || document.body;
         const textLen = (root.innerText || '').trim().length;
         const visibleChildren = Array.from(root.children).filter(
@@ -206,8 +262,22 @@ for (const entryHtml of htmlEntries) {
           }
         });
 
-        return { empty: textLen === 0 && visibleChildren === 0, overflow, nestedBorderCards, densePillBadges };
-      });
+        // 移动端视口可用性提醒：检测过小的可点击按钮（< 36px 易导致拇指误触）
+        let tinyTouchTargets = 0;
+        if (mobileMode) {
+          root.querySelectorAll('button, [role="button"]').forEach((el) => {
+            if (el.closest('#__proto_dev_overlay__')) return;
+            const rects = el.getClientRects();
+            if (rects.length === 0) return;
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && (r.width < 36 || r.height < 36)) {
+              tinyTouchTargets += 1;
+            }
+          });
+        }
+
+        return { empty: textLen === 0 && visibleChildren === 0, overflow, nestedBorderCards, densePillBadges, tinyTouchTargets };
+      }, isMobileViewport);
 
       if (check.empty) {
         problems.push(`[${tag}] 页面主内容为空白`);
@@ -220,6 +290,9 @@ for (const entryHtml of htmlEntries) {
       }
       if (check.densePillBadges > 12) {
         warnings.push(`[${tag}] 检测到 ${check.densePillBadges} 个带底色状态胶囊，建议践行「正常即静默、异常才显色」去噪`);
+      }
+      if (check.tinyTouchTargets > 0) {
+        warnings.push(`[${tag}] 移动端视口（${activeViewport.width}x${activeViewport.height}）检测到 ${check.tinyTouchTargets} 个按钮尺寸小于 36px，建议放大至 ≥44px 便于拇指点击`);
       }
 
       if (shotsDir) {

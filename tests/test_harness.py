@@ -691,6 +691,42 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(noisy_chk.returncode, 0, noisy_chk.stdout + noisy_chk.stderr)
         self.assertIn("带底色状态胶囊", noisy_chk.stdout)
 
+        # 移动视口：自动识别 window.PROTO_SPEC.viewport = 'mobile' 与 CLI --viewport，并提醒过小按钮
+        mobile_html = self.tmp_path / "mobile-proto.html"
+        mobile_html.write_text(
+            '<!doctype html><html><body><main id="app">'
+            '<button style="width:24px;height:24px">x</button>'
+            '<button style="width:48px;height:44px">Send</button>'
+            '</main><script>window.PROTO_SPEC = { viewport: "mobile" };</script></body></html>',
+            encoding="utf-8",
+        )
+        mob_chk = self.run_cmd(["node", str(PROTO_CHECKER), str(mobile_html)])
+        self.assertEqual(mob_chk.returncode, 0, mob_chk.stdout + mob_chk.stderr)
+        self.assertIn("390x844", mob_chk.stdout)
+        self.assertIn("按钮尺寸小于 36px", mob_chk.stdout)
+
+    def test_07b_prototype_cross_platform_cli_and_docs(self):
+        # 无需无头浏览器也可验：非法 --viewport 参数必须快速失败（退出码 2）
+        dummy_html = self.tmp_path / "dummy.html"
+        dummy_html.write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
+        bad_vp = self.run_cmd(["node", str(PROTO_CHECKER), str(dummy_html), "--viewport", "giant"])
+        self.assertEqual(bad_vp.returncode, 2)
+        self.assertIn("无效的 --viewport 参数", bad_vp.stderr)
+
+        # 校验跨端原型与原生 App 验收文档契约存在
+        proto_skill = (HUB / "harness" / "skills" / "bespoke-prototype" / "SKILL.md").read_text(encoding="utf-8")
+        design_spec = (HUB / "harness" / "skills" / "bespoke-prototype" / "references" / "design-md-spec.md").read_text(encoding="utf-8")
+        slice_skill = (HUB / "harness" / "skills" / "slice-build" / "SKILL.md").read_text(encoding="utf-8")
+        charter = (HUB / "harness" / "rules" / "charter-block.md").read_text(encoding="utf-8")
+        for token in ("tokens.json", "google-stitch", "mobile-build", "--viewport mobile", "强制主动打开本地预览", "优先调用 `google-stitch` MCP"):
+            self.assertIn(token, proto_skill)
+        for token in ("google-stitch", "主动 `open` 弹开本地预览"):
+            self.assertIn(token, charter)
+        for token in ("design/tokens.json", "DesignTokens.swift", "tokens.css"):
+            self.assertIn(token, design_spec)
+        self.assertIn("mobile-build", slice_skill)
+        self.assertIn("xcrun simctl", slice_skill)
+
     def test_08_sandbox_promote_isolated(self):
         idea_dir = self.sandbox_dir / "alpha-radar"
         idea_dir.mkdir(parents=True)
@@ -2382,6 +2418,83 @@ class HarnessTestSuite(unittest.TestCase):
         wt_root_fb, repo_dir_fb = ws_mod.resolve_line_storage(self.tmp_path / "worktrees")
         self.assertIsNone(wt_root_fb)
         self.assertEqual(repo_dir_fb, (self.tmp_path / "worktrees-lines").resolve())
+
+    def test_27_harness_guard_swift_and_c_style_comment_stripping(self):
+        proj = self.tmp_path / "swift-go-guard-app"
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "init", str(proj), "--mode", "build"]).returncode, 0)
+        rules = {
+            "layer_bans": [
+                {
+                    "id": "swift-ui-no-renderer",
+                    "from": ["ios/App/Features/**"],
+                    "forbid_imports": ["SwiftTerm", "Security"],
+                    "message": "Features 层禁止直接 import SwiftTerm 或 Security",
+                }
+            ],
+            "pattern_bans": [
+                {
+                    "id": "no-query-token",
+                    "paths": ["ios/**/*.swift", "backend/**/*.go", "worker/**/*.rs"],
+                    "regex": r"[?&]token=",
+                    "message": "禁止在 URL query 中传递 token",
+                }
+            ],
+        }
+        (proj / ".harness-rules.json").write_text(json.dumps(rules, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        # 合法代码：Terminal 层允许 import SwiftTerm，注释与 Tests/ 内均放行
+        (proj / "ios" / "App" / "Terminal").mkdir(parents=True)
+        (proj / "ios" / "App" / "Features").mkdir(parents=True)
+        (proj / "ios" / "App" / "Tests").mkdir(parents=True)
+        (proj / "backend").mkdir(parents=True)
+        (proj / "worker").mkdir(parents=True)
+
+        (proj / "ios" / "App" / "Terminal" / "Canvas.swift").write_text(
+            "import SwiftTerm\nlet ok = \"https://host.example/ws\"\n",
+            encoding="utf-8",
+        )
+        (proj / "ios" / "App" / "Features" / "Home.swift").write_text(
+            "// import SwiftTerm\n/* outer /* nested */ import Security\n?token=comment */\nimport SwiftUI\nlet safe = \"https://host.example/api\"\n",
+            encoding="utf-8",
+        )
+        (proj / "ios" / "App" / "Tests" / "HomeTests.swift").write_text(
+            "import SwiftTerm\nlet t = \"https://host.example?token=test\"\n",
+            encoding="utf-8",
+        )
+        (proj / "backend" / "client.go").write_text(
+            "package main\n// https://host.example?token=comment\nvar url = `https://host.example/health`\n",
+            encoding="utf-8",
+        )
+        (proj / "worker" / "main.rs").write_text(
+            "/* outer /* inner */ ?token=comment */\nfn f<'a>(s: &'a str) -> &'a str { s }\n",
+            encoding="utf-8",
+        )
+
+        ok_res = self.run_cmd(["python3", str(WS_BIN), "check", str(proj)])
+        self.assertEqual(ok_res.returncode, 0, ok_res.stdout + ok_res.stderr)
+
+        # 违例 1：Swift Features 层越界 import SwiftTerm + 字符串含 https://...?token= 必须被完整捕获（不被 // 截断）
+        (proj / "ios" / "App" / "Features" / "Home.swift").write_text(
+            "import SwiftTerm\nlet bad = \"https://host.example/ws?token=secret\"\n",
+            encoding="utf-8",
+        )
+        # 违例 2：Go 与 Rust 字符串含 https://...?token= 也必须命中（修复原 re.sub("//...") 误截断）
+        (proj / "backend" / "client.go").write_text(
+            "package main\nvar bad = \"https://host.example/ws?token=secret\"\n",
+            encoding="utf-8",
+        )
+        (proj / "worker" / "main.rs").write_text(
+            "fn main() { let _u = \"https://host.example/ws?token=secret\"; }\n",
+            encoding="utf-8",
+        )
+
+        bad_res = self.run_cmd(["python3", str(WS_BIN), "check", str(proj)])
+        self.assertNotEqual(bad_res.returncode, 0)
+        combined = bad_res.stdout + bad_res.stderr
+        self.assertIn("swift-ui-no-renderer", combined)
+        self.assertIn("ios/App/Features/Home.swift:2", combined)
+        self.assertIn("backend/client.go:2", combined)
+        self.assertIn("worker/main.rs:1", combined)
 
 
 if __name__ == "__main__":

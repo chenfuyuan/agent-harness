@@ -70,8 +70,8 @@ description: >-
 - **通用前置红线（`full` 与 `fast` 均必过）**：本机 `scripts/check` 返回退出码 `0`（零裸消音、零分层/禁式越界、零未备案占位与过期 `stub-ok`），且调用 `adversarial-review` 派零上下文子代理审 `git diff` 达 `0 Blocker`（**严守 F08 审计熔断闸门**：达 `0 Blocker` 即止，常规 1 轮、复杂 1–2 轮，硬上限 3 轮；同模块连爆或单文件补丁膨胀 >300 行立即停手升级架构复盘，禁机械死循环）。
 - **分车道验收交付**：
   - **重验收档（`--lane full`）**：
-    1. 在当前开发线运行 `./scripts/dev` 拉起独立预览服务，实测健康检查与核心页面截图（零控制台报错、空库/真数据诚实展示、挑关键数值代码外独立重算对账）；
-    2. 基于 `<Hub-Ref>/harness/templates/acceptance-report.html` 在主目录生成 `docs/acceptance/<日期>-<线名>/report.html` 并 `open` 弹浏览器（含预览链接、亲手点按步骤、逐场景截图与对账、代码评审摘要与**分栏拟沉淀草稿**：「本业务仓沉淀」+ 可选「母仓 `agent-harness` 通用候选」），将切片状态标为 `pending-acceptance`。
+    1. 在当前开发线运行 `./scripts/dev` 拉起独立预览服务，实测健康检查与核心页面截图（零控制台报错、空库/真数据诚实展示、挑关键数值代码外独立重算对账）；**若为非 Web 原生客户端（如 iOS / macOS App）**，改以 `mobile-build` MCP（或 `xcrun simctl io booted screenshot`）产出的模拟器/真机截图作为界面实证；
+    2. 基于 `<Hub-Ref>/harness/templates/acceptance-report.html` 在主目录生成 `docs/acceptance/<日期>-<线名>/report.html` 并 `open` 弹浏览器（含预览链接或真机验证入口、亲手点按步骤、逐场景截图与对账、代码评审摘要与**分栏拟沉淀草稿**：「本业务仓沉淀」+ 可选「母仓 `agent-harness` 通用候选」），将切片状态标为 `pending-acceptance`。
   - **快车道档（`--lane fast`）**：免 `dev` 截图与 HTML 报告，在对话正文输出**一屏精炼验收摘要**（改动范围、门禁与属性/回归测试实测结论、零上下文审查 `0 Blocker` 摘要、分栏拟沉淀草稿：「本业务仓」+ 可选「母仓通用候选」），等待用户回复确认合流。
   - **外部集成真源核验声明**：凡涉及外部 API、第三方数据源或真实 SDK/协议的切片，验收报告或摘要必须显式区分「已实连真源验证（含关键数值抽检）」与「仅 Mock/离线样本验证（写明受阻原因与上线首日必验项）」；只要本机具备只读/非破坏实连条件，交付前默认先跑一次真源抽检，严禁仅凭自造 Mock 绿灯笼统报全通。
 - **硬性刹车铁律**：**在用户明确回复确认（「验收通过」或确认合流）之前，严禁运行 `ws line distill`、`ws line sync` 或 `ws line rm`，确保 `main` 分支 100% 只包含真人确认代码！** 若用户提出调整意见，直接在当前开发线修改。

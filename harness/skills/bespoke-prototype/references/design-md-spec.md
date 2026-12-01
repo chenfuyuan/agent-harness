@@ -1,6 +1,6 @@
-# `design/DESIGN.md` 与 `tokens.css` 编写规范
+# `design/DESIGN.md` 与跨端设计变量编写规范
 
-参考 Google Stitch / `VoltAgent/awesome-design-md` 范式，用精炼 Markdown + 标准 CSS 变量锁住当前项目的独特视觉灵魂。控制在 **80–120 行**，写给原型 AI 与后续前端开发 AI 共同遵守。
+参考 Google Stitch / `VoltAgent/awesome-design-md` 与 W3C Design Tokens 范式，用精炼 Markdown + 跨端单一变量真源锁住当前项目的独特视觉灵魂。`DESIGN.md` 控制在 **80–120 行**，写给原型 AI 与后续 Web / 原生 App 开发 AI 共同遵守。
 
 ## 1. `design/DESIGN.md` 标准章节
 
@@ -31,9 +31,41 @@
 - 本项目严禁出现的 3 条视觉败笔（含防跨领域串味红线）
 ```
 
-## 2. `design/prototype/tokens.css` 约定
+## 2. 跨端单一变量真源 `design/tokens.json` 与端侧产物
 
-`tokens.css` 只放 `:root`（及可选 `[data-theme="dark"]`）语义变量与极薄的基础 Reset / 工具类，命名对齐现代前端通用习惯，确保 `Mode: build` 时可直接被 React / Vue / Tailwind 工程 `@import` 零翻译复用。**注意：以下仅为变量命名结构示意，色相、明暗与圆角必须按当前项目真实领域重新调制，严禁直接照抄示例色值！**
+为消除 Web 与原生 App（SwiftUI / Flutter 等）之间的“人肉抄色漂移”，跨端或原生 App 项目统一以 **`design/tokens.json`**（精简 W3C Design Tokens 格式）为唯一设计变量真源，再按目标平台生成或同步端侧文件（纯 Web 轻项目也可直接维护同语义的 `design/prototype/tokens.css`）。**注意：以下仅为命名结构示意，色相、明暗与圆角必须按当前项目真实领域重新调制，严禁直接照抄示例色值！**
+
+```json
+{
+  "color": {
+    "bg-canvas": { "$value": "#f6f5f1", "$type": "color" },
+    "bg-surface-1": { "$value": "#ffffff", "$type": "color" },
+    "bg-surface-2": { "$value": "#efede7", "$type": "color" },
+    "bg-elevated": { "$value": "#ffffff", "$type": "color" },
+    "border-subtle": { "$value": "rgba(28, 27, 24, 0.08)", "$type": "color" },
+    "text-primary": { "$value": "#1c1b18", "$type": "color" },
+    "text-secondary": { "$value": "#5f5c54", "$type": "color" },
+    "text-muted": { "$value": "#8c887e", "$type": "color" },
+    "accent": { "$value": "#d95d39", "$type": "color" },
+    "accent-contrast": { "$value": "#ffffff", "$type": "color" },
+    "status-ok": { "$value": "#1f8a5b", "$type": "color" },
+    "status-warn": { "$value": "#c87d16", "$type": "color" },
+    "status-danger": { "$value": "#c93b3b", "$type": "color" }
+  },
+  "radius": {
+    "sm": { "$value": 6, "$type": "dimension" },
+    "md": { "$value": 10, "$type": "dimension" }
+  },
+  "font": {
+    "sans": { "$value": "Plus Jakarta Sans, -apple-system, BlinkMacSystemFont, PingFang SC, sans-serif", "$type": "fontFamily" },
+    "mono": { "$value": "JetBrains Mono, SF Mono, Menlo, monospace", "$type": "fontFamily" }
+  }
+}
+```
+
+### 2.1 Web 端产物：`design/prototype/tokens.css`
+
+只放 `:root`（及可选 `[data-theme="dark"]`）语义变量与极薄 Reset，确保 `Mode: build` 时直接被 React / Vue / Tailwind `@import` 零翻译复用：
 
 ```css
 :root {
@@ -54,5 +86,26 @@
   --radius-md: 10px;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   --font-mono: "JetBrains Mono", "SF Mono", Menlo, monospace;
+}
+```
+
+### 2.2 原生 iOS / macOS 端产物：`DesignTokens.swift`
+
+由 `design/tokens.json` 映射生成（或以小脚本同步），视图层禁止散落硬编码 Hex 色值，统一引用语义常量：
+
+```swift
+import SwiftUI
+
+enum DesignTokens {
+    enum ColorToken {
+        static let bgCanvas = Color(hex: 0xF6F5F1)
+        static let bgSurface1 = Color(hex: 0xFFFFFF)
+        static let accent = Color(hex: 0xD95D39)
+        static let statusDanger = Color(hex: 0xC93B3B)
+    }
+    enum Radius {
+        static let sm: CGFloat = 6
+        static let md: CGFloat = 10
+    }
 }
 ```

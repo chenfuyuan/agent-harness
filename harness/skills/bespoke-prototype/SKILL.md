@@ -1,13 +1,13 @@
 ---
 name: bespoke-prototype
 description: >-
-  当新项目或新大模块需要确立视觉方向、生成 `design/DESIGN.md` 与 `tokens.css`、制作或迭代零构建个性化交互原型（`design/prototype/`）时激活。
-  坚持从本项目真实需求与高频动作链原生推导页面结构，标杆与种子库只作参考绝不照抄，内化反 AI 廉价感（Anti-Slop）审美体系，让原型精准指导后续前端开发。
+  当新项目或新大模块需要确立视觉方向、生成 `design/DESIGN.md` 与跨端变量真源 `design/tokens.json`（衍生 `tokens.css` / `DesignTokens.swift`）、制作或迭代 Web 与原生 App 个性化原型（`design/prototype/` 或经 MCP 驱动的外部画布）时激活。
+  坚持从本项目真实需求与高频动作链原生推导页面结构，标杆与种子库只作参考绝不照抄，内化反 AI 廉价感（Anti-Slop）审美体系，让原型精准指导后续多端开发。
 ---
 
 # 个性化高拟真原型工程（Bespoke Prototype & Design Taste）
 
-每个系统都应从**自身的真实需求、核心对象与高频动作链**长出专属界面，而非照抄某个行业标杆或套用“左侧菜单 + 右侧卡片列表”后台模板。本技能产出**项目专属 `design/DESIGN.md` + 本地 `tokens.css` + 零构建交互原型**，直接作为后续 `Mode: build` 的前端视觉与交互基准。
+每个系统都应从**自身的真实需求、核心对象与高频动作链**长出专属界面，而非照抄某个行业标杆或套用“左侧菜单 + 右侧卡片列表”后台模板。本技能产出**项目专属 `design/DESIGN.md` + 跨端单一变量真源 `design/tokens.json`（及端侧衍生文件）+ 按端型路由的高拟真原型**，直接作为后续 `Mode: build` 的 Web 与原生 App 视觉及交互基准。
 
 ## 1. 动笔前必做的“需求原生推导”（反套壳、反照抄标杆）
 
@@ -34,23 +34,38 @@ description: >-
    - 严禁白底配廉价蓝紫渐变标题、严禁随手堆砌 Emoji 图标卡片、严禁“卡片套带边框小卡片（Nested Bordered Cards）”（改用背景色阶 `--bg-surface-1/2` 或 `1px` 极淡分割线分层）、严禁同一操作区出现多个同权重主按钮。
    - **零卡片优先与“正常即静默”（反 SaaS 展示台花哨症）**：工具、审计与专业工作台界面动笔前先问“能否只用纯净底面 + `1px` 细线 + 精准字阶与等宽对齐讲清信息？”，能不用漂浮圆角卡片与装饰进度条就绝不用；坚持 **“正常即静默，异常才显色（Silence of the Green）”**，正常态用冷静的中性黑白灰文字表达，严禁铺满绿色状态胶囊与高饱和正常色块，把色彩留给真正需要人眼 0.1 秒锁定的异常与关键焦点。
 
-## 2. 四步出图工作流（主屏比稿 → 锁基因 → 铺核心流 → 截图精修）
+## 2. 端型与画布路由（前置硬检）+ 四步出图工作流
+
+**动笔前必须先检查当前会话已挂载的 MCP 工具**：只要挂载了 **`google-stitch` MCP**，凡属**原生 App（iOS/macOS/移动端）视觉比稿、对外/消费级界面或商业多屏视觉发散**，**一律优先调用 `google-stitch` MCP 出图**，严禁沿惯性手写 HTML 充当主屏视觉比稿（仅在明确为内部强状态矩阵交互壳、用户显式要求 HTML 交互原型、或未挂载任何设计 MCP 时，才落回内置零构建 HTML）。
+
+按项目载体与视觉诉求路由最省力的原型画布（底层视觉宪法与 `DESIGN.md` + `tokens.json` 真源全端统一）：
+
+| 项目形态与诉求 | 首选原型画布 | 边界约定 |
+| :--- | :--- | :--- |
+| **原生 iOS / macOS / 移动端视觉比稿** | **优先 `google-stitch` MCP**（未挂载时回退 390px HTML）→ **Build 期 Xcode Previews + `mobile-build` MCP** | 原型阶段只锁布局层级、信息密度与状态机；软键盘避让、触屏物理滚屏与原生手势在 Build 阶段真机/模拟器打磨 |
+| **商业多屏视觉发散（Web / App）** | **优先 `google-stitch` MCP**（若已挂载） | AI 经 MCP 生成 2 套风格比稿，用户拍板后拉回截图、`DESIGN.md` 与 `tokens.json`，严禁直接把生成代码当生产架构 |
+| **Web 轻工具 / 内部工作台 / 强状态矩阵** | 内置零构建 HTML + `dev-overlay.js` | 双击即开、`check_prototype.mjs` 跑全量 `views × states` 校验 |
+| **需鼠标精细拖拽且设计稿随 Git 版本化** | 可选 **`pen.dev` 本地 MCP** | `.pen` 放 `design/prototype/` 双向同步，定稿仍收口至 `DESIGN.md` + `tokens.json` |
 
 ### Step 1：主屏视觉比稿（解决“做完一整套才发现不对味”）
 - 全新系统起步时，**绝不一口气铺开画 5 个页面**。只围绕**最核心的 1 张主屏**开展：
   - 若用户已明确期望风格与布局重心：直接基于本项目实际需求生成 1 版高拟真主屏并截图确认；
-  - 若方向尚未锁定：先由本项目的信息架构与高频动作推导出 **2 个功能重心与空间布局真正差异化的原生主屏样本**（`variant-a.html` vs `variant-b.html`；**明暗主题默认作为独立皮肤开关解耦，严禁把同一套布局涂白涂黑充当两套方案！**[aesthetic-seeds.md](./references/aesthetic-seeds.md) 仅用于参考局部配色与排版质感，**严禁直接套壳**），跑浏览器截图呈现各自适配的使用习惯、取舍与适用前提（需要时可亮明推荐与反适用条件），带用户直观挑选或混合调整。
+  - 若方向尚未锁定：先由本项目的信息架构与高频动作推导出 **2 个功能重心与空间布局真正差异化的原生主屏样本**（本地走 `variant-a.html` vs `variant-b.html`，移动项目加 `window.PROTO_SPEC.viewport = 'mobile'`；挂载 `google-stitch` MCP 时也可直出 2 屏对比；**明暗主题默认作为独立皮肤开关解耦，严禁把同一套布局涂白涂黑充当两套方案！**[aesthetic-seeds.md](./references/aesthetic-seeds.md) 仅用于参考局部配色与排版质感，**严禁直接套壳**），输出截图呈现各自适配的使用习惯、取舍与适用前提（需要时可亮明推荐与反适用条件），带用户直观挑选或混合调整。
 
-### Step 2：沉淀项目专属 `design/DESIGN.md` 与 `tokens.css`
-- 用户选定主屏方向后，删除落选变体，按 [design-md-spec.md](./references/design-md-spec.md) 固化本项目的 **`design/DESIGN.md`** 与 **`design/prototype/tokens.css`**。
-- **跨阶段价值与终态复核门**：进入 `Mode: build` 时，正式前端直接 `import` 这份 `tokens.css`；常规局部延续可直接复用既有原型与 `DESIGN.md`。但 0→1 原型多按全功能终态绘制，当后续 UI 切片仅落早期部分能力、或架构新增核心状态维度/布局变化时，**不机械跳过原型**，开线前须先向用户确认是否微调更新 `design/prototype/` 预览满意后再编码。
+### Step 2：沉淀项目专属 `design/DESIGN.md` 与跨端变量真源 `design/tokens.json`
+- 用户选定主屏方向后，删除落选变体，按 [design-md-spec.md](./references/design-md-spec.md) 固化本项目的 **`design/DESIGN.md`** 与跨端单一变量真源 **`design/tokens.json`**（Web 端衍生 `design/prototype/tokens.css` 供直接 `@import`；原生 iOS/macOS 端在 Build 期由同一份 `tokens.json` 映射生成 `DesignTokens.swift`，杜绝多端手抄漂移）。
+- **跨阶段价值与终态复核门**：常规局部延续可直接复用既有原型与 `DESIGN.md`。但 0→1 原型多按全功能终态绘制，当后续 UI 切片仅落早期部分能力、或架构新增核心状态维度/布局变化时，**不机械跳过原型**，开线前须先向用户确认是否微调更新 `design/prototype/` 预览满意后再编码。
 
 ### Step 3：展开本切片关联交互视图与零侵入状态胶囊
-- **技术护栏（保证双击 `file://` 秒开）**：使用本地 `tokens.css` + 普通 `<script src="...">`（不使用在 `file://` 下会触发浏览器 CORS 拦截的 `<script type="module">` 或本地 `fetch()`；不依赖断网即崩的外部 Tailwind CDN）。
-- **面向 AI 开发的组件标记**：在核心功能区标注语义属性（如 `data-component="PreviewStage"`、`data-component="InspectorDrawer"`），方便 Build 阶段直接拆分为前端组件。
-- **零侵入状态切换（Shadow DOM 隔离）**：`<main id="app">` 保持 100% 纯净产品界面，不塞任何评审菜单；在 `</body>` 前配置 `window.PROTO_SPEC` 并引入已由 `ws` 同步至同目录的 `<script src="./dev-overlay.js"></script>`，提供**正常态 / 空状态 / 异常告警态**一键切换与规格简注（`Alt+D` 可隐藏）。
+- **技术护栏（保证双击 `file://` 秒开）**：本地 HTML 原型使用本地 `tokens.css` + 普通 `<script src="...">`（不使用在 `file://` 下会触发浏览器 CORS 拦截的 `<script type="module">` 或本地 `fetch()`；不依赖断网即崩的外部 Tailwind CDN）。
+- **面向 AI 开发的组件标记**：在核心功能区标注语义属性（如 `data-component="PreviewStage"`、`data-component="InspectorDrawer"`），方便 Build 阶段直接拆分为 Web 或 SwiftUI 组件。
+- **零侵入状态切换（Shadow DOM 隔离）**：`<main id="app">` 保持 100% 纯净产品界面，不塞任何评审菜单；在 `</body>` 前配置 `window.PROTO_SPEC`（移动端项目可同时声明 `viewport: 'mobile'`）并引入已由 `ws` 同步至同目录的 `<script src="./dev-overlay.js"></script>`，提供**正常态 / 空状态 / 异常告警态**一键切换与规格简注（`Alt+D` 可隐藏）。
 
-### Step 4：自动检查与 `distill` 截图精修
-- 交付前运行（比稿期会自动检查目录下全部 `variant-*.html`，定稿期测入口或加 `--all` 测全站）：
-  `node <Hub-Ref>/harness/guards/check_prototype.mjs <原型目录> --shots /tmp/proto-shots`
-- **必看截图自审（吸收 `impeccable` 精修三刀）**：AI 必须亲自读取生成的 PNG 截图检视整体视觉——① **Distill（去噪）**：删掉多余边框、重复副标题、无意义装饰徽章与不属于本需求的冗余栏位；② **Clarify（文案）**：按钮写清“动词+结果”（如“导出正式报告”或“发布当前版本”而非含糊“提交”）；③ **Harden（加固）**：确认空状态有引导出口、极端长文本或数值不撑裂容器。
+### Step 4：自动检查、`distill` 截图精修与**主动弹开预览**
+- 交付本地 HTML 原型前运行（比稿期自动查全部 `variant-*.html`，定稿期测入口或加 `--all` 测全站；移动端显式加 `--viewport mobile` 或靠页面 `PROTO_SPEC.viewport` 自动识别）：
+  `node <Hub-Ref>/harness/guards/check_prototype.mjs <原型目录> [--viewport mobile] --shots /tmp/proto-shots`
+- 若经 `google-stitch` MCP 出图，同样需拉回高清 PNG 截图（必要时裁剪多余外框黑边）做视觉自审。
+- **必看截图自审（吸收 `impeccable` 精修三刀）**：AI 必须亲自读取生成的 PNG 截图检视整体视觉——① **Distill（去噪）**：删掉多余边框、重复副标题、无意义装饰徽章与不属于本需求的冗余栏位；② **Clarify（文案）**：按钮写清“动词+结果”（如“导出正式报告”或“发布当前版本”而非含糊“提交”）；③ **Harden（加固）**：确认空状态有引导出口、极端长文本或数值不撑裂容器、移动端交互按钮便于拇指点击。
+- **强制主动打开本地预览（严禁只在终端扔文件路径）**：在 CLI 终端中用户无法直接查看内嵌图片。无论是 Stitch 视觉比稿还是本地 HTML 原型，审图通过后交付给用户拍板前，AI **必须主动执行 `open`（macOS；Linux 用 `xdg-open`）在默认浏览器中直接弹开预览**：
+  - **Stitch 视觉比稿 / 多态定稿**：把拉回的高清图拼成一页临时并排对比页（置于会话 scratch 或 `/tmp` 不污染仓库，并附 Stitch 在线画布链接），直接 `open <对比页.html>` 弹开供用户同屏对比；
+  - **本地 HTML 交互原型**：直接 `open <原型入口或比稿页面>` 弹开供用户亲手试手感（若在终端沙盒中被系统拦住 LaunchServices，单独对该条 `open` 命令申请放行即可）。

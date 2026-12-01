@@ -39,11 +39,11 @@ NON_CODE_TOP_DIRS = {
 }
 SKIP_DIRS = {
     "node_modules", ".git", ".next", "dist", "build", "out",
-    "coverage", "__pycache__", ".venv", "venv", "tests", "__tests__",
-    "test", "e2e", "fixtures", "__mocks__",
+    "coverage", "__pycache__", ".venv", "venv", "tests", "Tests", "__tests__",
+    "test", "e2e", "fixtures", "__mocks__", "DerivedData",
 }
-TEST_FILE_RE = re.compile(r"(\.(test|spec)\.[A-Za-z0-9]+$|^test_.*|.*_test\.(py|go)$)")
-CODE_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs"}
+TEST_FILE_RE = re.compile(r"(\.(test|spec)\.[A-Za-z0-9]+$|^test_.*|.*_test\.(py|go)$|.*Tests\.swift$)")
+CODE_EXTS = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".go", ".rs", ".swift"}
 JS_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs"}
 
 RULES_FILENAME = ".harness-rules.json"
@@ -86,6 +86,13 @@ JS_IMPORT_RE = re.compile(
 )
 PY_IMPORT_RE = re.compile(
     r"^\s*(?:from\s+(\.*[\w.]*)\s+import\s+([\w.*,\s]+)|import\s+([\w.]+))",
+    re.MULTILINE,
+)
+SWIFT_IMPORT_RE = re.compile(
+    r"^\s*(?:@[A-Za-z_][A-Za-z0-9_]*\s+)*"
+    r"(?:(?:public|internal|package|private|fileprivate)\s+)?"
+    r"import\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?"
+    r"([A-Za-z_][A-Za-z0-9_.]*)",
     re.MULTILINE,
 )
 
@@ -717,6 +724,127 @@ def extract_python_imports(root: Path, fpath: Path, content: str) -> list[tuple[
         return results
 
 
+def strip_c_style_comments(
+    content: str,
+    *,
+    allow_nested_block: bool = False,
+    allow_triple_double_quote: bool = False,
+    allow_backtick_raw: bool = False,
+) -> str:
+    """剥离 C 风格 `//` 与 `/* ... */` 注释并保留精确行号与字符串字面量（防止 `"https://..."` 被误截断）。"""
+    out: list[str] = []
+    i = 0
+    n = len(content)
+    block_depth = 0
+    in_double = False
+    in_triple = False
+    in_backtick = False
+
+    while i < n:
+        ch = content[i]
+        nxt = content[i + 1] if i + 1 < n else ""
+        nxt2 = content[i + 2] if i + 2 < n else ""
+
+        if block_depth > 0:
+            if allow_nested_block and ch == "/" and nxt == "*":
+                block_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_depth -= 1
+                out.append("  ")
+                i += 2
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+            continue
+
+        if in_triple:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+            elif ch == '"' and nxt == '"' and nxt2 == '"':
+                in_triple = False
+                out.append('"""')
+                i += 3
+            else:
+                out.append(ch)
+                i += 1
+            continue
+
+        if in_backtick:
+            if ch == "`":
+                in_backtick = False
+            out.append(ch)
+            i += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+            elif ch == '"':
+                in_double = False
+                out.append(ch)
+                i += 1
+            elif ch == "\n":
+                in_double = False
+                out.append(ch)
+                i += 1
+            else:
+                out.append(ch)
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            while i < n and content[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+
+        if ch == "/" and nxt == "*":
+            block_depth = 1
+            out.append("  ")
+            i += 2
+            continue
+
+        if allow_triple_double_quote and ch == '"' and nxt == '"' and nxt2 == '"':
+            in_triple = True
+            out.append('"""')
+            i += 3
+            continue
+
+        if allow_backtick_raw and ch == "`":
+            in_backtick = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == '"':
+            in_double = True
+            out.append(ch)
+            i += 1
+            continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def extract_swift_imports(code_no_comments: str) -> list[tuple[int, str, Path | None]]:
+    results: list[tuple[int, str, Path | None]] = []
+    for m in SWIFT_IMPORT_RE.finditer(code_no_comments):
+        spec = m.group(1) or ""
+        if not spec:
+            continue
+        line_no = code_no_comments[: m.start(1)].count("\n") + 1
+        results.append((line_no, spec, None))
+    return results
+
+
 def extract_js_imports(root: Path, fpath: Path, code_no_comments: str) -> list[tuple[int, str, Path | None]]:
     results: list[tuple[int, str, Path | None]] = []
     for m in JS_IMPORT_RE.finditer(code_no_comments):
@@ -1131,9 +1259,19 @@ def scan_project(
         elif fpath.suffix in JS_EXTS:
             code_only, js_comments = strip_js_comments(content)
             imports = extract_js_imports(root, fpath, code_only)
+        elif fpath.suffix == ".swift":
+            code_only = strip_c_style_comments(
+                content,
+                allow_nested_block=True,
+                allow_triple_double_quote=True,
+            )
+            imports = extract_swift_imports(code_only)
+        elif fpath.suffix == ".go":
+            code_only = strip_c_style_comments(content, allow_backtick_raw=True)
+        elif fpath.suffix == ".rs":
+            code_only = strip_c_style_comments(content, allow_nested_block=True)
         else:
-            # Go / Rust 简单去单行 `//` 注释供 pattern_bans 使用
-            code_only = re.sub(r"//[^\n]*", "", content)
+            code_only = strip_c_style_comments(content)
 
         check_silencers(rel, fpath, lines, py_comments, js_comments, active_lines, problems)
         check_module_boundaries_for_file(root, rel, fpath, lines, imports, module_contracts, active_lines, problems)
