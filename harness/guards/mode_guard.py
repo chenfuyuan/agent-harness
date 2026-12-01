@@ -91,6 +91,8 @@ SHELL_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 SHELL_PREFIX_WORDS = {"sudo", "command", "env", "time", "nohup", "exec", "then", "do", "else", "!", "{"}
 WRITE_ALL_ARGS_CMDS = {"mkdir", "touch", "rm", "rmdir", "mv", "unlink", "tee"}
 WRITE_LAST_ARG_CMDS = {"cp", "ln", "install", "rsync"}
+SYMLINK_ENTRY_ONLY_CMDS = {"ln", "rm", "unlink"}
+REMOTE_HOST_SPEC_RE = re.compile(r"^(?:[A-Za-z0-9._-]+@[A-Za-z0-9._-]+|[A-Za-z0-9][A-Za-z0-9._-]{1,}):")
 INPLACE_EDIT_FLAG_RE = re.compile(r"^(?:-[A-Za-z]*i|--in-place)")
 GIT_SKIP_HOOKS_FLAG_RE = re.compile(r"--no-verify|-[A-Za-z]*n[A-Za-z]*")
 
@@ -341,6 +343,8 @@ def evaluate_file_write(
     new_texts=(),
     full_content: str | None = None,
     replacements=(),
+    *,
+    symlink_entry_only: bool = False,
 ) -> tuple[str, str]:
     """返回 (decision, reason)，decision 取值 'allow' | 'deny' | 'ask'。"""
     if not target_path:
@@ -358,7 +362,9 @@ def evaluate_file_write(
         return "allow", ""
 
     # 防护：禁止在业务仓内顺着软链接直接覆写母仓共享技能资产
-    resolved_real = Path(os.path.realpath(str(lexical_p)))
+    # ln / rm / unlink 仅操作软链接条目自身：只要其父目录仍在当前仓内，不会改动目标资产
+    check_p = lexical_p.parent if symlink_entry_only else lexical_p
+    resolved_real = Path(os.path.realpath(str(check_p)))
     proj_real = Path(os.path.realpath(str(proj_root)))
     try:
         resolved_real.relative_to(proj_real)
@@ -481,7 +487,9 @@ def shell_command_targets(tokens: list[str], vcwd: str) -> tuple[list[str], list
     if name in WRITE_ALL_ARGS_CMDS:
         targets += plain
     elif name in WRITE_LAST_ARG_CMDS and len(plain) >= 2:
-        targets.append(plain[-1])
+        dest = plain[-1]
+        if not (name == "rsync" and REMOTE_HOST_SPEC_RE.match(dest)):
+            targets.append(dest)
     elif name in ("sed", "perl") and any(INPLACE_EDIT_FLAG_RE.match(a) for a in args):
         # 原地编辑：脚本表达式不是路径，只认真实存在的文件参数
         targets += [a for a in plain if os.path.isfile(os.path.join(vcwd, os.path.expanduser(a)))]
@@ -674,10 +682,14 @@ def inspect_ws_or_line_command(words: list[str], vcwd: str) -> tuple[str, str, b
                 )
             return "allow", "", eff_mode == "build"
 
-        if line_sub == "sync" and any(a == "--skip-check" or a.startswith("--skip") for a in l_args):
+        if line_sub in ("sync", "finish") and any(
+            a in ("--skip-check", "--skip-distill") or a.startswith("--skip-check=") or a.startswith("--skip-distill=")
+            or (line_sub == "sync" and a.startswith("--skip"))
+            for a in l_args
+        ):
             return (
                 "ask",
-                "检测到 `ws line sync` 传入 `--skip-*` 将跳过合流前门禁或验收沉淀检查，请确认是否批准。",
+                f"检测到 `ws line {line_sub}` 传入 `--skip-*` 将跳过合流前门禁或验收沉淀检查，请确认是否批准。",
                 False,
             )
 
@@ -783,11 +795,22 @@ def analyze_shell_writes(command_line: str, cwd: str) -> tuple[str, str]:
                 "[Mode Gate 已拦截] 当前处于 `Mode: design`，禁止用 `--no-verify` 跳过提交前门禁钩子。",
             )
 
+        redir_targets: set[str] = set()
+        ti = 0
+        while ti < len(tokens):
+            if is_shell_operator(tokens[ti]) and ">" in tokens[ti] and ti + 1 < len(tokens):
+                redir_targets.add(tokens[ti + 1])
+                ti += 2
+                continue
+            ti += 1
+        cmd_base = os.path.basename(words[0]) if words else ""
+
         for raw in targets:
             path = expand_shell_path(raw, vcwd)
             if path is None:
                 continue
-            decision, reason = evaluate_file_write(path, vcwd)
+            is_symlink_entry_op = cmd_base in SYMLINK_ENTRY_ONLY_CMDS and raw not in redir_targets
+            decision, reason = evaluate_file_write(path, vcwd, symlink_entry_only=is_symlink_entry_op)
             if decision == "deny":
                 return decision, reason
             proj_root, rel, _ = locate_target(path, vcwd)

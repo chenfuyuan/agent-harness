@@ -39,5 +39,5 @@ description: >-
 1. **验收时拆两栏呈报（严禁提前合流或跨仓偷改）**：运行 `<Hub-Ref>/bin/ws learn status [project_dir]` 一屏查看模块契约、`.harness-rules.json` 与全仓豁免债（`stub-ok`/`ignore-ok`/`boundary-ok`/`rule-ok`）；在交付验收（`full` 图文报告或 `fast` 一屏摘要）中**强制拆成两栏**请用户确认：
    - **本业务仓拟沉淀**（3–5 行，优先提议 `.harness-rules.json` 规则与回归测试）；
    - **母仓 `agent-harness` 通用候选**（默认写 `无`，仅确属跨项目通用且零业务词时列 ≤3 行）。
-2. **用户确认后先完成本业务仓闭环**：在当前开发线写入经确认的**本业务仓**沉淀、清理过期 `stub-ok` 占位并提交，运行 `<Hub-Ref>/bin/ws line distill`（仅核验当前业务仓水位、护栏合法性与过期占位并锁定 `distilled_head`）→ `ws line sync` → `ws line rm <slug>`。**严禁在业务工作树会话里顺手跨仓改 `agent-harness`**。
+2. **用户确认后先完成本业务仓闭环**：在当前开发线写入经确认的**本业务仓**沉淀、清理过期 `stub-ok` 占位并提交，在主仓运行 `<Hub-Ref>/bin/ws line finish <slug> --note "..."`（一键串联 `distill` → `sync` → `rm`，仅核验当前业务仓水位与护栏、锁定 `distilled_head` 后快进合流清线）。**严禁在业务工作树会话里顺手跨仓改 `agent-harness`**。
 3. **母仓候选确认后的轻交接（独立沉淀）**：若用户同时确认了**母仓 `agent-harness` 通用候选**，在业务线收尾回复末尾直接输出一段 **≤8 行、已脱敏的可直接粘贴提案块**（写明：通用痛点/根因、建议改动位置、回归验证项）；随后在独立 `agent-harness` 会话确认落盘、跑绿 `python3 tests/test_harness.py`、提交推送并按需运行 `bin/ws sync`。

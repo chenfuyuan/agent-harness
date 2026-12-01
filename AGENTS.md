@@ -7,6 +7,7 @@
 1. **演进工作流引擎与技能包（修改 `harness/` 或 `bin/ws`）**：
    - 保持规则与技能通用、精炼、无私有业务与本机路径硬编码，兼容 **Antigravity (`agy`)**、**Claude Code**、**OpenAI Codex** 三端；新增部署发布、运维排障、数据分析等领域方法论时按可选技能包沉淀于本仓，具体运行态配置与业务数据工程另建独立下游仓库。
    - 修改 `harness/guards/`、`harness/rules/` 或 `bin/ws` 后，必须运行 `python3 tests/test_harness.py` 确保三端门禁、软链接与命令回归全绿，再按需提示运行 `bin/ws sync` 同步已注册项目。
+   - **母仓专属跨会话复盘（不影响下游项目）**：定期运行 `./bin/ws audit scan`（库外配置 `~/.config/agent-harness/audit.json`、库外水位与报告 `~/.local/share/agent-harness-audit/`）定位耗时瓶颈与工作流摩擦，审阅并落盘通用改进后运行 `./bin/ws audit mark-reviewed` 推进步级水位表避免重复分析。
 2. **早期项目脑暴孵化（在 `sandbox/<idea>/` 内）**：
    - 未确定是否正式立项的点子可在 `sandbox/<idea>/` 调用 `explore-architect` 做问题空间探索、领域硬律拆解与单位经济算账。
    - 决定正式立项时，运行 `bin/ws promote <idea> ~/code/<repo-name>` 迁出为独立下游仓库；不立项则留两行证伪结论或清理目录。

@@ -14,6 +14,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -1003,12 +1004,15 @@ class HarnessTestSuite(unittest.TestCase):
             "async def compute_nav(nav_id: str, prices: dict[str, float]) -> float:",
             "    total = sum(prices.values())",
         ]
-        for idx in range(1, 450):
+        for idx in range(1, 610):
             engine_lines.append(f"    total += {idx} * 0.0")
         engine_lines.append("    return total")
         engine_file = src / "engine.py"
         engine_file.write_text("\n".join(engine_lines) + "\n", encoding="utf-8")
-        self.assertGreater(len(engine_lines), 450)
+        self.assertGreater(len(engine_lines), 600)
+
+        medium_file = src / "medium.py"
+        medium_file.write_text("\n".join(f"x_{i} = {i}" for i in range(480)) + "\n", encoding="utf-8")
 
         widget_file = src / "widget.tsx"
         widget_file.write_text(
@@ -1074,7 +1078,7 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertIn("## 第二章：存储约定", md_map.stdout)
         self.assertNotIn("代码块里的注释不应被识别为章节标题", md_map.stdout)
 
-        # 4) read_guard：小文件无感放行（AGY + Claude）
+        # 4) read_guard：小文件及 480 行常规中等文件（≤550 行且 ≤36KB）无感放行（AGY + Claude）
         agy_small = self.run_cmd(
             ["python3", str(READ_GUARD)],
             stdin_text=json.dumps({
@@ -1083,6 +1087,15 @@ class HarnessTestSuite(unittest.TestCase):
             }),
         )
         self.assertEqual(json.loads(agy_small.stdout)["decision"], "allow")
+
+        agy_medium = self.run_cmd(
+            ["python3", str(READ_GUARD)],
+            stdin_text=json.dumps({
+                "cwd": str(proj),
+                "toolCall": {"name": "read_file", "args": {"Path": str(medium_file)}},
+            }),
+        )
+        self.assertEqual(json.loads(agy_medium.stdout)["decision"], "allow")
 
         cc_small = self.run_cmd(
             ["python3", str(READ_GUARD)],
@@ -1119,15 +1132,24 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertEqual(cc_big_json["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("offset", cc_big_json["hookSpecificOutput"]["permissionDecisionReason"])
 
-        # 6) read_guard：大文件伪造超大跨度（如 1..450）同样拦截；合理按段精读（如 1..80）放行
+        # 6) read_guard：大文件伪造超大跨度（如 1..500 >450）拦截；合理按段精读（如 1..400、1..80）放行
         agy_overspan = self.run_cmd(
             ["python3", str(READ_GUARD)],
             stdin_text=json.dumps({
                 "cwd": str(proj),
-                "toolCall": {"name": "read_file", "args": {"Path": str(engine_file), "StartLine": 1, "EndLine": 450}},
+                "toolCall": {"name": "read_file", "args": {"Path": str(engine_file), "StartLine": 1, "EndLine": 500}},
             }),
         )
         self.assertEqual(json.loads(agy_overspan.stdout)["decision"], "deny")
+
+        agy_span_400 = self.run_cmd(
+            ["python3", str(READ_GUARD)],
+            stdin_text=json.dumps({
+                "cwd": str(proj),
+                "toolCall": {"name": "read_file", "args": {"Path": str(engine_file), "StartLine": 1, "EndLine": 400}},
+            }),
+        )
+        self.assertEqual(json.loads(agy_span_400.stdout)["decision"], "allow")
 
         agy_ranged = self.run_cmd(
             ["python3", str(READ_GUARD)],
@@ -2495,6 +2517,348 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertIn("ios/App/Features/Home.swift:2", combined)
         self.assertIn("backend/client.go:2", combined)
         self.assertIn("worker/main.rs:1", combined)
+
+    def test_28_ws_audit_watermark_latency_and_hub_isolation(self):
+        # 1) 验证母仓专属隔离：下游项目目录内不得直接运行 ws audit，且 ws init 不会下发任何 audit 文件
+        proj = self.tmp_path / "downstream-app"
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "init", str(proj), "--mode", "design"]).returncode, 0)
+        self.assertFalse((proj / ".agents" / "skills" / "session-audit").exists())
+        blocked = self.run_cmd(["python3", str(WS_BIN), "audit", "status"], cwd=proj)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("母仓专属", blocked.stderr + blocked.stdout)
+
+        # 2) 构造双账号模拟日志目录：1 个 10 天前旧会话 + 1 个近期主会话（含耗时/审批/拦截/脱敏）+ 1 个刚活跃会话 + 1 个子代理
+        brain_a = self.tmp_path / "mock-agy-1" / "brain"
+        brain_b = self.tmp_path / "mock-agy-2" / "brain"
+        cfg_file = self.tmp_path / "audit-cfg.json"
+        state_dir = self.tmp_path / "audit-state"
+
+        def write_session(root: Path, cid: str, events: list[dict], age_sec: float) -> Path:
+            tf = root / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tf.parent.mkdir(parents=True, exist_ok=True)
+            tf.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+            ts = time.time() - age_sec
+            os.utime(tf, (ts, ts))
+            return tf
+
+        old_events = [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-10T10:00:00Z", "content": "<USER_REQUEST>旧会话</USER_REQUEST>"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-10T10:00:02Z", "model": "gemini-4-neon-xhigh", "input_tokens": 1000, "cache_read_tokens": 2000, "output_tokens": 100, "tool_calls": []},
+        ]
+        write_session(brain_a, "old-10d", old_events, age_sec=10 * 86400)
+
+        recent_events = [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "<USER_REQUEST>帮我跑一下测试，不要弹提问框</USER_REQUEST>"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:00Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 5000,
+                "cache_read_tokens": 140000,
+                "output_tokens": 200,
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": '"/Users/alice/code/demo-proj/src/big.py"'}},
+                    {"name": "run_command", "args": {"CommandLine": '"pytest tests/ --token sk-secret1234567890abcdef"'}},
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "ERROR",
+                "created_at": "2026-11-30T10:00:12Z",
+                "content": "Created At: 2026-11-30T18:00:12+08:00\nCompleted At: 2026-11-30T18:00:13+08:00\nEncountered error: tool call denied by pre-tool hook: [Read Guard] 已拦截大文件整本读取",
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:12Z",
+                "content": "Created At: 2026-11-30T18:00:12+08:00\nCompleted At: 2026-11-30T18:00:37+08:00\nCommand exited with code 1\nFAILED",
+            },
+            {
+                "step_index": 4,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:37Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 2000,
+                "cache_read_tokens": 145000,
+                "output_tokens": 80,
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": '"git push"', "BypassSandbox": "true"}},
+                    {"name": "ask_question", "args": {"questions": "[]"}},
+                ],
+            },
+            {
+                "step_index": 5,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:01:07Z",
+                "content": "Created At: 2026-11-30T18:01:07+08:00\nCompleted At: 2026-11-30T18:01:10+08:00\nok",
+            },
+            {
+                "step_index": 6,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:01:07Z",
+                "content": "Created At: 2026-11-30T18:01:07+08:00\nCompleted At: 2026-11-30T18:01:08+08:00\nok",
+            },
+            {"step_index": 7, "type": "CHECKPOINT", "status": "DONE", "created_at": "2026-11-30T10:01:10Z", "content": "# Resuming from a compaction"},
+            {"step_index": 8, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T10:01:15Z", "model": "gemini-4-neon-xhigh", "input_tokens": 1000, "cache_read_tokens": 30000, "output_tokens": 50, "tool_calls": []},
+        ]
+        recent_tf = write_session(brain_a, "recent-main", recent_events, age_sec=7200)
+
+        # 活跃未过冷静期（5 分钟前修改）
+        write_session(brain_b, "active-5m", old_events, age_sec=300)
+        # 近期子代理（1 个轻量模型 + 1 个高配主力模型，验证 gemini 中的 mini 不会被误判为轻量档）
+        sub_events = [
+            {"step_index": 0, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-11-30T11:00:00Z", "content": "scan /Users/alice/code/demo-proj"},
+            {"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T11:00:00Z", "model": "gemini-flash", "input_tokens": 500, "cache_read_tokens": 1000, "output_tokens": 100, "tool_calls": []},
+            {"step_index": 2, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T11:00:22Z", "model": "gemini-flash", "input_tokens": 600, "cache_read_tokens": 1500, "output_tokens": 120, "tool_calls": []},
+        ]
+        write_session(brain_b, "recent-sub", sub_events, age_sec=7200)
+        sub_heavy = [
+            {"step_index": 0, "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-11-30T11:10:00Z", "content": "audit /Users/alice/code/demo-proj"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-30T11:10:00Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 500,
+                "cache_read_tokens": 1000,
+                "output_tokens": 800,
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": '"git status"'}},
+                    {"name": "edit_file", "args": {"Path": '"/Users/alice/code/demo-proj/a.py"'}},
+                ],
+            },
+            # 模拟并发流式场景：git status 在 11:10:05 创建、等待 edit_file 11:10:45 流式完成后 11:10:47 结束 -> 命令耗时应仅计 2s 而非 42s，流式输出记 40s+tail
+            {"step_index": 2, "type": "GENERIC", "status": "DONE", "created_at": "2026-11-30T11:10:05Z", "content": "Created At: 2026-11-30T19:10:05+08:00\nCompleted At: 2026-11-30T19:10:47+08:00\nok"},
+            {"step_index": 3, "type": "GENERIC", "status": "DONE", "created_at": "2026-11-30T11:10:45Z", "content": "Created At: 2026-11-30T19:10:45+08:00\nCompleted At: 2026-11-30T19:10:46+08:00\nok"},
+        ]
+        write_session(brain_b, "recent-sub-heavy", sub_heavy, age_sec=7200)
+
+        # 3) init-config -> 首次 scan（自动将 >7d 旧会话打基线跳过、暂缓 5m 活跃会话、提取耗时与摩擦并脱敏）
+        init_res = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "init-config",
+            "--source", f"agy-1={brain_a}",
+            "--source", f"agy-2={brain_b}",
+            "--baseline-days", "7",
+            "--cooldown", "30",
+            "--resume-min-steps", "4",
+        ])
+        self.assertEqual(init_res.returncode, 0, init_res.stdout + init_res.stderr)
+
+        scan1 = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "scan",
+        ])
+        self.assertEqual(scan1.returncode, 0, scan1.stdout + scan1.stderr)
+        latest_json = json.loads((state_dir / "reports" / "latest.json").read_text(encoding="utf-8"))
+        latest_md = (state_dir / "reports" / "latest.md").read_text(encoding="utf-8")
+
+        self.assertEqual(latest_json["overview"]["analyzed_sessions"], 3)
+        self.assertEqual(latest_json["overview"]["main_sessions"], 1)
+        self.assertEqual(latest_json["overview"]["subagent_sessions"], 2)
+        self.assertEqual(latest_json["meta"]["skipped_baseline"], 1)
+        self.assertEqual(latest_json["meta"]["deferred_active"], 1)
+        # 节点耗时拆解校验：思考 12s+5s=17s、写码流式 40s、命令 25s+3s+2s=30s（并发 git status 未被虚高到 42s）、审批 30s、压缩 5s
+        br = latest_json["latency"]["breakdown"]
+        self.assertAlmostEqual(br["model_think_sec"], 17.0, delta=0.5)
+        self.assertAlmostEqual(br["model_stream_sec"], 40.0, delta=0.5)
+        self.assertAlmostEqual(br["run_command_sec"], 30.0, delta=0.5)
+        self.assertAlmostEqual(br["approval_wait_sec"], 30.0, delta=0.5)
+        self.assertAlmostEqual(br["compaction_sec"], 5.0, delta=0.5)
+        # 摩擦、子代理档位与脱敏校验
+        fr = latest_json["friction"]
+        self.assertEqual(fr["read_guard_blocks"], 1)
+        self.assertEqual(fr["ask_question_calls"], 1)
+        self.assertEqual(fr["compactions"], 1)
+        self.assertEqual(latest_json["latency"]["subagents"]["light_model_count"], 1)
+        self.assertEqual(latest_json["latency"]["subagents"]["top_tier_count"], 1)
+        self.assertNotIn("sk-secret1234567890abcdef", latest_md)
+        self.assertIn("[REDACTED_API_KEY]", latest_md)
+        self.assertNotIn("/Users/alice/", latest_md)
+
+        # 4) 两段确认推进水位：mark-reviewed 后再次 scan 必须 100% 跳过零重复
+        mark1 = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "mark-reviewed",
+        ])
+        self.assertEqual(mark1.returncode, 0, mark1.stdout + mark1.stderr)
+        self.assertFalse((state_dir / "pending_batch.json").exists())
+
+        scan2 = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "scan",
+        ])
+        self.assertEqual(scan2.returncode, 0, scan2.stdout + scan2.stderr)
+        self.assertIn("无新增待分析会话", scan2.stdout)
+        self.assertIn("已审跳过 3", scan2.stdout)
+
+        # 5) 续聊增量测试：追加 2 步 (<4) 暂不触发；再追加到 4 步 (>=4) 后仅增量分析新增步数
+        with recent_tf.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"step_index": 9, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T12:00:00Z", "content": "<USER_REQUEST>谢谢</USER_REQUEST>"}) + "\n")
+            f.write(json.dumps({"step_index": 10, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T12:00:03Z", "model": "gemini-4-neon-xhigh", "input_tokens": 500, "cache_read_tokens": 5000, "output_tokens": 20, "tool_calls": []}) + "\n")
+        ts_resume = time.time() - 3600
+        os.utime(recent_tf, (ts_resume, ts_resume))
+
+        scan3 = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "scan",
+        ])
+        self.assertEqual(scan3.returncode, 0)
+        self.assertIn("无新增待分析会话", scan3.stdout)
+        self.assertIn("微幅尾步 1", scan3.stdout)
+
+        with recent_tf.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"step_index": 11, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T12:10:00Z", "content": "<USER_REQUEST>继续优化耗时</USER_REQUEST>"}) + "\n")
+            f.write(json.dumps({"step_index": 12, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-11-30T12:10:00Z", "model": "gemini-4-neon-xhigh", "input_tokens": 1000, "cache_read_tokens": 10000, "output_tokens": 40, "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"git status"'}}]}) + "\n")
+            f.write(json.dumps({"step_index": 13, "type": "GENERIC", "status": "DONE", "created_at": "2026-11-30T12:10:04Z", "content": "Created At: 2026-11-30T20:10:04+08:00\nCompleted At: 2026-11-30T20:10:06+08:00\nok"}) + "\n")
+        os.utime(recent_tf, (ts_resume + 60, ts_resume + 60))
+
+        scan4 = self.run_cmd([
+            "python3", str(WS_BIN), "audit",
+            "--config", str(cfg_file), "--state-dir", str(state_dir),
+            "scan",
+        ])
+        self.assertEqual(scan4.returncode, 0, scan4.stdout + scan4.stderr)
+        resumed_json = json.loads((state_dir / "reports" / "latest.json").read_text(encoding="utf-8"))
+        self.assertEqual(resumed_json["overview"]["resumed_sessions"], 1)
+        self.assertEqual(resumed_json["overview"]["total_steps"], 5)  # 仅统计 step 9..13，不重算旧步 0..8
+        self.assertEqual(resumed_json["friction"]["read_guard_blocks"], 0)
+        self.assertAlmostEqual(resumed_json["latency"]["breakdown"]["run_command_sec"], 2.0, delta=0.5)
+
+    def test_29_line_finish_mode_guard_false_positive_fixes_and_audit_digest(self):
+        # 1) 验证 mode_guard 误伤修复：rsync 远端 host:path 与工作树 ln/rm 非母仓共享 node_modules 软链均放行，
+        #    但经由 .agents/skills 软链删除母仓文件依然硬拦截，且 ws line finish --skip-check 升级 ask
+        proj = self.tmp_path / "finish-and-guard-app"
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "init", str(proj), "--mode", "build"]).returncode, 0)
+        (proj / "src").mkdir(exist_ok=True)
+        (proj / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+        (proj / "node_modules").mkdir(exist_ok=True)
+        (proj / "node_modules" / "pkg.js").write_text("export const ok = 1;\n", encoding="utf-8")
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "init"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "mode", "design", str(proj)]).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "add", "AGENTS.md"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "mode: design"], cwd=proj).returncode, 0)
+
+        def eval_shell(cmd_str: str, cwd_dir: Path) -> str:
+            res = self.run_cmd(
+                ["python3", str(MODE_GUARD)],
+                stdin_text=json.dumps({"cwd": str(cwd_dir), "toolCall": {"name": "run_command", "args": {"CommandLine": cmd_str}}}),
+            )
+            return json.loads(res.stdout)["decision"]
+
+        # rsync 远端目标在 Mode: design 下不应被当成本地业务文件误拦
+        self.assertEqual(eval_shell("rsync -avz /tmp/demo.txt remote-host:~/code/finish-and-guard-app", proj), "allow")
+        # ws line finish --skip-check 必须升级确认（AGY 协议为 force_ask）
+        self.assertEqual(eval_shell(f"{WS_BIN} line finish feat-one --skip-check", proj), "force_ask")
+        # ws line finish --skip-docker 不跳过代码门禁，直接放行
+        self.assertEqual(eval_shell(f"{WS_BIN} line finish feat-one --skip-docker", proj), "allow")
+
+        # 2) 开线、测试工作树共享 node_modules 软链的 ln/rm 放行 + 母仓技能删除仍硬拦
+        new_res = self.run_cmd(["python3", str(WS_BIN), "line", "new", "fast-fin", str(proj), "--lane", "fast"])
+        self.assertEqual(new_res.returncode, 0, new_res.stdout + new_res.stderr)
+        wt = (self.tmp_path / "worktrees" / proj.name / "fast-fin").resolve()
+        self.assertTrue(wt.is_dir())
+
+        self.assertEqual(eval_shell(f"ln -sfn {proj}/node_modules {wt}/node_modules", wt), "allow")
+        (wt / "node_modules").symlink_to(proj / "node_modules")
+        self.assertEqual(eval_shell(f"rm -f {wt}/node_modules", wt), "allow")
+        self.assertEqual(eval_shell(f"rm -f {wt}/.agents/skills/slice-build/SKILL.md", wt), "deny")
+        (wt / "node_modules").unlink()
+
+        # 3) 在工作树内改文件并提交，然后验证：在工作树目录内调用 ws line finish 提前清晰报错，在主仓目录一键完成 distill -> sync -> rm
+        (wt / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=wt).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "feat: bump value"], cwd=wt).returncode, 0)
+
+        inside_fin = self.run_cmd(["python3", str(WS_BIN), "line", "finish", "fast-fin", "--note", "ok"], cwd=wt)
+        self.assertNotEqual(inside_fin.returncode, 0)
+        self.assertIn("请先切回主目录", inside_fin.stderr + inside_fin.stdout)
+
+        fin_res = self.run_cmd(
+            ["python3", str(WS_BIN), "line", "finish", "fast-fin", "--note", "一键收线回归通过", "--skip-docker"],
+            cwd=proj,
+        )
+        self.assertEqual(fin_res.returncode, 0, fin_res.stdout + fin_res.stderr)
+        self.assertIn("一键收线完成", fin_res.stdout)
+        self.assertFalse(wt.exists())
+        self.assertEqual((proj / "src" / "app.py").read_text(encoding="utf-8"), "VALUE = 2\n")
+
+        # 4) 验证 ws audit scan 下钻面板与 ws audit digest 脱敏剧情摘要导出
+        brain = self.tmp_path / "digest-agy" / "brain"
+        cfg_file = self.tmp_path / "digest-cfg.json"
+        state_dir = self.tmp_path / "digest-state"
+        tf = brain / "sess-001" / ".system_generated" / "logs" / "transcript.jsonl"
+        tf.parent.mkdir(parents=True, exist_ok=True)
+        evts = [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "<USER_REQUEST>排查构建和门禁</USER_REQUEST>"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:00Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 1000,
+                "cache_read_tokens": 2000,
+                "output_tokens": 100,
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": '"/Users/bob/code/demo/scripts/check --ci --key sk-live1234567890abcdef"'}},
+                    {"name": "run_command", "args": {"CommandLine": '"~/code/agent-harness/bin/ws line new demo"'}},
+                ],
+            },
+            {
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:02Z",
+                "content": "Created At: 2026-11-30T18:00:02+08:00\nCompleted At: 2026-11-30T18:00:06+08:00\nCommand exited with code 1\nCommand output:\nruff check failed",
+            },
+            {
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:02Z",
+                "content": "Created At: 2026-11-30T18:00:02+08:00\nCompleted At: 2026-11-30T18:00:04+08:00\nCommand exited with code 1\nCommand output:\nOperation not permitted: '.git/ws-lines.lock'",
+            },
+        ]
+        tf.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in evts) + "\n", encoding="utf-8")
+        ts = time.time() - 7200
+        os.utime(tf, (ts, ts))
+
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "audit", "--config", str(cfg_file), "--state-dir", str(state_dir), "init-config", "--source", f"agy-1={brain}"]).returncode,
+            0,
+        )
+        sc = self.run_cmd(["python3", str(WS_BIN), "audit", "--config", str(cfg_file), "--state-dir", str(state_dir), "scan"])
+        self.assertEqual(sc.returncode, 0, sc.stdout + sc.stderr)
+        lj = json.loads((state_dir / "reports" / "latest.json").read_text(encoding="utf-8"))
+        dd = lj["friction"]["operational_drilldown"]
+        self.assertEqual(dd["check_fail_reasons"].get("lint_typecheck"), 1)
+        self.assertEqual(dd["sandbox_reasons"].get("ws_cli"), 1)
+        self.assertEqual(dd["ws_cli_fails"].get("line new (sbx=True)"), 1)
+
+        dig = self.run_cmd(["python3", str(WS_BIN), "audit", "--config", str(cfg_file), "--state-dir", str(state_dir), "digest", "--top", "3"])
+        self.assertEqual(dig.returncode, 0, dig.stdout + dig.stderr)
+        batch_id = lj["meta"]["batch_id"]
+        dig_files = list((state_dir / "digests" / batch_id).glob("*.md"))
+        self.assertEqual(len(dig_files), 1)
+        dig_txt = dig_files[0].read_text(encoding="utf-8")
+        self.assertIn("排查构建和门禁", dig_txt)
+        self.assertNotIn("sk-live1234567890abcdef", dig_txt)
+        self.assertNotIn("/Users/bob/", dig_txt)
 
 
 if __name__ == "__main__":

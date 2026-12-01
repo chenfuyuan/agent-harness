@@ -2,9 +2,9 @@
 """大文件整本读取守卫（Read Guard）：拦截无行号范围的大文件全量读取，当场返回 AST / 章节行号骨架。
 
 设计目标：
-- 普通中小文件（默认 ≤400 行且 ≤24KB）100% 无感放行，零额外摩擦；
-- 已指定合理行段（单次跨度 ≤360 行）的按需精读 100% 放行；
-- 对超过阈值的大文件发起整本读取（或单次跨度 >360 行的大跨度吞读）时，拒绝全量塞入上下文，
+- 普通中小文件（默认 ≤550 行且 ≤36KB）100% 无感放行，零额外摩擦；
+- 已指定合理行段（单次跨度 ≤450 行）的按需精读 100% 放行；
+- 对超过阈值的大文件发起整本读取（或单次跨度 >450 行的大跨度吞读）时，拒绝全量塞入上下文，
   并在拦截原因中直接附上由 `code_outline.py` 实时提取的符号/章节 `[Lstart-Lend]` 骨架图，
   引导模型下一步直接带精确行号按段精读。
 
@@ -26,9 +26,9 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from code_outline import outline_file  # noqa: E402
 
-DEFAULT_MAX_LINES = 400
-DEFAULT_MAX_BYTES = 24_000
-DEFAULT_MAX_SPAN = 360
+DEFAULT_MAX_LINES = 550
+DEFAULT_MAX_BYTES = 36_000
+DEFAULT_MAX_SPAN = 450
 
 EXEMPT_FILENAMES = {
     "AGENTS.md",
@@ -206,8 +206,8 @@ def evaluate_read(req: ReadRequest, cwd: str) -> tuple[str, str]:
         actual_span = max(0, eff_end - eff_start + 1)
         if actual_span <= max_span:
             slice_bytes = sum(len(ln.encode("utf-8", errors="replace")) + 1 for ln in lines[eff_start - 1 : eff_end])
-            # 单行超长压缩文件若已带 ByteOffset 分块读取，或片段字节可控（≤40KB），均放行
-            if slice_bytes <= 40_000 or req.has_byte_offset:
+            # 单行超长压缩文件若已带 ByteOffset 分块读取，或片段字节可控（≤45KB），均放行
+            if slice_bytes <= 45_000 or req.has_byte_offset:
                 return "allow", ""
 
     outline = outline_file(target, max_symbols=45, display_path=req.raw_path)
