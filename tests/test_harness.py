@@ -3066,6 +3066,23 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertIn("[待晋升 x2]", md_txt)
         self.assertIn("review-drift", md_txt)
 
+    def test_31_acceptance_release_phrase_contract_and_sync(self):
+        charter = (HUB / "harness" / "rules" / "charter-block.md").read_text(encoding="utf-8")
+        slice_skill = (HUB / "harness" / "skills" / "slice-build" / "SKILL.md").read_text(encoding="utf-8")
+        tpl_txt = (HUB / "harness" / "templates" / "acceptance-report.html").read_text(encoding="utf-8")
+
+        for txt in (charter, slice_skill, tpl_txt):
+            self.assertIn("验收通过并发布", txt)
+        self.assertIn("--verify-full HEAD", slice_skill)
+        self.assertIn("主动提示版本并询问是否打标、推送并部署", slice_skill)
+        self.assertIn("不连带提交推送母仓", charter)
+
+        proj = self.tmp_path / "release-phrase-app"
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "init", str(proj)]).returncode, 0)
+        self.assertEqual(self.run_cmd(["python3", str(WS_BIN), "sync", str(proj)]).returncode, 0)
+        agents_txt = (proj / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("验收通过并发布", agents_txt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
