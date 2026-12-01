@@ -47,10 +47,10 @@ description: >-
 - **严禁照着原型图直接翻译面条代码**：涉及状态机、算法、并发流或数据管道的切片，动刀前必先对照业内成熟工程做法、`design/TECH.md` 及 `<Hub-Ref>/harness/playbooks/INDEX.md` 高频错法索引，在 `slice-NN.md` 写明**本片核心数据结构、状态转移/幂等规则与异常降级策略**。
 - **真数据探针隔离试错**：涉及真实接口、外部协议或历史样本数据时，经用户授权环境配置后，**派独立子代理**编写临时探测脚本跑通真实请求。子代理试错日志不进主上下文，仅将**跑通的真实请求/响应 JSON 样本与字段坑点**写回当前 `slice-NN.md`；若发现真数据推翻原架构假设，立即暂停编码向用户汇报调整。
 
-### Step 2：极薄模块备忘 `src/<module>/AGENTS.md`（按需 ≤20 行）与漏斗式定位
-- 公开入口、跨层依赖与高危 API 禁令统一写入项目根 `.harness-rules.json`（唯一事实源）；**简单模块不再建 `AGENTS.md`**，仅复杂核心业务模块按需放一份极薄 `src/<module>/AGENTS.md`（格式见 [templates.md](./references/templates.md)，建议 ≤20 行 / 硬上限 25 非空行），只写机器静态规则拦不住的 **纯业务不变量与单模块测试命令**。源码文件顶部只写 1–2 行职责与隐性契约，**严禁手写函数清单或行号目录**。
+### Step 2：极薄模块备忘 `src/<module>/AGENTS.md`（按需、禁串烧）与漏斗式定位
+- 公开入口、跨层依赖与高危 API 禁令统一写入项目根 `.harness-rules.json`（唯一事实源，`message` 附正确替代写法）；**简单模块不再建 `AGENTS.md`**，仅复杂核心业务模块按需放一份极薄 `src/<module>/AGENTS.md`（格式见 [templates.md](./references/templates.md)，≤25 非空行且 1 条 ≤1 句禁超长串烧），只写测试与静态规则兜不住的 **全局业务不变量与单模块测试命令**。源码文件顶部只写 1–2 行职责与隐性契约，**严禁手写函数清单或行号目录**。
 - 摸底存量模块优先运行 `<Hub-Ref>/bin/ws map <dir|file>` 获取实时 AST 符号与 `[Lstart-Lend]` 行号后并行按段精读；跨目录盲找 >8 个未知文件派只读子代理（单子代理 ≤15 文件），即将修改的代码须由主会话亲读原文；若会话经历过自动压缩，编辑前先重读目标位置上下 30 行。
-- `harness_guard.py` 强制守护模块 `AGENTS.md` ≤25 非空行、`.harness-rules.json` 全量硬规则、全仓禁裸类型/Lint 消音（`@ts-ignore` / `# type: ignore` / `# noqa`）与过期 `stub-ok` 占位债拦截。
+- `harness_guard.py` 强制守护模块 `AGENTS.md` 瘦身与防串烧预算（≤25 非空行、增量新行 ≤160 字 / 全量极端 ≤240 字 / 全文 ≤3200 字）、`.harness-rules.json` 全量硬规则、全仓禁裸类型/Lint 消音（`@ts-ignore` / `# type: ignore` / `# noqa`）与过期 `stub-ok` 占位债拦截。
 
 ### Step 3：原子实现（手算 TDD + 属性测试 + 最小改动纪律）
 - **计算与状态机“手算 TDD + 属性自验证”**：
@@ -71,13 +71,13 @@ description: >-
 - **分车道验收交付**：
   - **重验收档（`--lane full`）**：
     1. 在当前开发线运行 `./scripts/dev` 拉起独立预览服务，实测健康检查与核心页面截图（零控制台报错、空库/真数据诚实展示、挑关键数值代码外独立重算对账）；**若为非 Web 原生客户端（如 iOS / macOS App）**，改以 `mobile-build` MCP（或 `xcrun simctl io booted screenshot`）产出的模拟器/真机截图作为界面实证；
-    2. 基于 `<Hub-Ref>/harness/templates/acceptance-report.html` 在主目录生成 `docs/acceptance/<日期>-<线名>/report.html` 并 `open` 弹浏览器（含预览链接或真机验证入口、亲手点按步骤、逐场景截图与对账、代码评审摘要与**分栏拟沉淀草稿**：「本业务仓沉淀」+ 可选「母仓 `agent-harness` 通用候选」），将切片状态标为 `pending-acceptance`。
-  - **快车道档（`--lane fast`）**：免 `dev` 截图与 HTML 报告，在对话正文输出**一屏精炼验收摘要**（改动范围、门禁与属性/回归测试实测结论、零上下文审查 `0 Blocker` 摘要、分栏拟沉淀草稿：「本业务仓」+ 可选「母仓通用候选」），等待用户回复确认合流。
+    2. 基于 `<Hub-Ref>/harness/templates/acceptance-report.html` 在主目录生成 `docs/acceptance/<日期>-<线名>/report.html` 并 `open` 弹浏览器（含预览链接或真机验证入口、亲手点按步骤、逐场景截图与对账、代码评审摘要与经 `compound-learn` 4 问漏斗自砍后的**双栏拟沉淀预告**：「本业务仓」与「母仓 `agent-harness` 通用候选」，**两栏均默认填「无」**，有母仓候选须先实读查重并列明目标文件与 1–3 行增删摘要），将切片状态标为 `pending-acceptance`。
+  - **快车道档（`--lane fast`）**：免 `dev` 截图与 HTML 报告，在对话正文输出**一屏精炼验收摘要**（改动范围、门禁与属性/回归测试实测结论、零上下文审查 `0 Blocker` 摘要、经 4 问漏斗过滤后的双栏拟沉淀预告，两栏默认均可为「无」），等待用户回复确认合流。
   - **外部集成真源核验声明**：凡涉及外部 API、第三方数据源或真实 SDK/协议的切片，验收报告或摘要必须显式区分「已实连真源验证（含关键数值抽检）」与「仅 Mock/离线样本验证（写明受阻原因与上线首日必验项）」；只要本机具备只读/非破坏实连条件，交付前默认先跑一次真源抽检，严禁仅凭自造 Mock 绿灯笼统报全通。
 - **硬性刹车铁律**：**在用户明确回复确认（「验收通过」或确认合流）之前，严禁运行 `ws line distill`、`ws line sync` 或 `ws line rm`，确保 `main` 分支 100% 只包含真人确认代码！** 若用户提出调整意见，直接在当前开发线修改。
 
-### Step 5：真人确认后两段收尾（本仓沉淀合流 + 可选母仓轻交接）
-- 待用户明确回复「验收通过」后，严格按以下物理顺序先完成**本业务仓闭环**（绝不因母仓候选阻塞业务合流，也严禁在业务工作树会话里顺手跨仓改 `agent-harness`）：
-  1. **落盘本业务仓沉淀与复盘**：在当前开发线按 `compound-learn` 仅写入经用户确认的**本业务仓**经验（优先 `.harness-rules.json` / 回归测试，其次模块 `AGENTS.md`），回填 `slice-NN.md#4 真用复盘` 并将切片状态标为 `verified`（正式环境投入日常使用后升 `used`），清理临时复现脚手架并完成提交；
-  2. **一键锁签、快进合入与收线**：切回主仓目录运行 `<Hub-Ref>/bin/ws line finish <slug> --note "<验收与沉淀摘要>"`（无预览容器可追加 `--skip-docker`；若项目自带 `scripts/line` 则用项目脚本），一条命令依次完成 `distill`（核验业务仓水位、护栏与过期 `stub-ok` 并锁 `distilled_head`）→ `sync`（变基过检快进合入 `main`）→ `rm`（清理工作树、分支与预览容器），避免三连审批；如需分步排障，仍可单独执行 `ws line distill` → `ws line sync` → `ws line rm <slug>`；
-  3. **可选 · 母仓通用候选轻交接**：若用户同时确认了「母仓 `agent-harness` 通用候选」，在收尾回复末尾直接输出一段 **≤8 行已脱敏、可直接粘贴给母仓会话的提案块**（根因 + 改动点 + 验证项），另由独立 `agent-harness` 会话落盘、跑 `tests/test_harness.py` 并按需 `ws sync`。
+### Step 5：真人确认后精中精收尾（本仓合流 + 获批母仓当场落库）
+- 待用户明确回复「验收通过」后，按以下顺序各自闭环：
+  1. **落盘经批本仓精华（默认可零新增）**：在当前开发线按 `compound-learn` 仅写入经用户确认的**本业务仓**精华（测试已兜死或单切片局部细节不写 `AGENTS.md`，常规偶发坑改记 `ws learn watch add`，已晋升观察项执行 `ws learn watch done`），回填 `slice-NN.md#4` 1–2 行实测复盘并标 `verified`（日常真用后升 `used`），清理临时复现脚手架并提交；
+  2. **一键锁签、快进合入与收线**：切回主仓目录运行 `<Hub-Ref>/bin/ws line finish <slug> --note "<验收与沉淀摘要>"`（无预览容器可追加 `--skip-docker`；若项目自带 `scripts/line` 则用项目脚本），一条命令依次完成 `distill`（核验业务仓水位、护栏与过期 `stub-ok` 并锁 `distilled_head`）→ `sync`（变基过检快进合入 `main`）→ `rm`（清理工作树、分支与预览容器）；如需分步排障，仍可单独执行 `ws line distill` → `ws line sync` → `ws line rm <slug>`；
+  3. **可选 · 获批母仓候选当场落库**：仅当用户明确点头批准了预告的「母仓 `agent-harness` 通用候选」时，当场按确认范围落盘 `agent-harness`（先查重、精简优先、零业务词/单栈污染）、跑绿 `python3 tests/test_harness.py`（已晋升项执行 `ws learn watch done <slug> --hub`），再按需执行或提示 `<Hub-Ref>/bin/ws sync`（未明说“提交”不自动 `git commit/push`）。

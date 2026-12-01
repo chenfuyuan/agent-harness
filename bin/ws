@@ -71,7 +71,26 @@ PLAYBOOKS_MAX_CARDS = 10
 PLAYBOOK_CARD_MAX_LINES = 45
 MODULE_AGENTS_WARN_LINES = 20
 MODULE_AGENTS_MAX_LINES = 25
+MODULE_AGENTS_WARN_LINE_CHARS = 120
+MODULE_AGENTS_DIFF_MAX_LINE_CHARS = 160
+MODULE_AGENTS_MAX_LINE_CHARS = 240
+MODULE_AGENTS_WARN_TOTAL_CHARS = 1800
+MODULE_AGENTS_MAX_TOTAL_CHARS = 3200
+LEARN_WATCH_PROMOTE_THRESHOLD = 2
+LEARN_WATCH_STALE_DAYS = 60
+LEARN_WATCH_PROJECT_FILE = "ws-learn-watchlist.json"
+LEARN_WATCH_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
 PRIVATE_HOME_PATH_RE = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")
+WATCH_SECRET_PATTERNS = (
+    re.compile(r"-----BEGIN [A-Z ]+PRIVATE KEY-----"),
+    re.compile(r"\b(?:sk|pk|rk)-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{25,}\b"),
+    re.compile(r"\b(?:xoxb|xoxp|xoxa|xoxr)-[0-9A-Za-z-]{16,}\b"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*"),
+    re.compile(r"(?i)\b(?:api[_-]?key|secret|token|password|passwd|app_secret)\s*[:=]\s*['\"]?[^\s'\",;]{8,}"),
+    re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"),
+)
 
 
 HARNESS_BLOCK_RE = re.compile(
@@ -2219,7 +2238,7 @@ def resolve_sync_target(target_arg: str, project_arg: str) -> tuple[Path, Path, 
 
 
 def cmd_line_distill(args):
-    main_repo, common_git_dir, _, line_name, wt_path, branch_name, meta = resolve_sync_target(
+    main_repo, common_git_dir, entries, line_name, wt_path, branch_name, meta = resolve_sync_target(
         args.target, args.project_dir
     )
     guard_custom_line_script(main_repo, "distill")
@@ -2251,7 +2270,8 @@ def cmd_line_distill(args):
             "请先将有价值的复现收进正式测试、需保留的报告迁回主目录清理后，再运行 `ws line distill`。"
         )
 
-    _, learn_warnings, learn_errors = inspect_learning_budget(wt_path, include_hub=False)
+    eff_base = str(meta.get("base") or (entries[0]["branch"] if entries else "") or "")
+    _, learn_warnings, learn_errors = inspect_learning_budget(wt_path, include_hub=False, base_ref=eff_base)
     for w in learn_warnings:
         print(f"  [提示] {w}")
     if learn_errors:
@@ -2828,7 +2848,128 @@ def find_module_agents_files(proj: Path) -> list[Path]:
     return sorted(found)
 
 
-def inspect_learning_budget(proj: Path | None, *, include_hub: bool = True) -> tuple[list[str], list[str], list[str]]:
+def get_hub_watchlist_path() -> Path:
+    env_p = os.environ.get("WS_LEARN_HUB_WATCHLIST")
+    if env_p:
+        return Path(env_p).expanduser().resolve()
+    env_state = os.environ.get("WS_AUDIT_STATE_DIR")
+    if env_state:
+        return Path(env_state).expanduser().resolve() / "watchlist.json"
+    return Path.home() / ".local" / "share" / "agent-harness-audit" / "watchlist.json"
+
+
+def resolve_project_watchlist_path(proj: Path) -> Path | None:
+    common_dir = resolve_common_git_dir_for(proj)
+    if common_dir is None:
+        return None
+    return common_dir / LEARN_WATCH_PROJECT_FILE
+
+
+def load_watchlist_data(path: Path | None) -> dict:
+    empty = {"version": 1, "items": {}}
+    if path is None:
+        return empty
+    try:
+        if not path.is_file():
+            return empty
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    if not isinstance(data, dict) or not isinstance(data.get("items"), dict):
+        return empty
+    return data
+
+
+def save_watchlist_data(path: Path, data: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+    except PermissionError as exc:
+        raise WsError(f"无法写入观察单 {path}（沙箱或权限受限）：{exc}") from exc
+    except OSError as exc:
+        raise WsError(f"写入观察单 {path} 失败：{exc}") from exc
+
+
+def validate_watchlist_text(text: str, *, is_hub: bool, label: str = "内容") -> str:
+    clean = re.sub(r"\s+", " ", text).strip()
+    if not clean:
+        raise WsError(f"观察单{label}不能为空。")
+    if len(clean) > 220:
+        raise WsError(f"观察单{label}过长（{len(clean)} > 220 字），请浓缩为 1 句话症状与根因。")
+    for pat in WATCH_SECRET_PATTERNS:
+        if pat.search(clean):
+            raise WsError(f"观察单{label}命中敏感密钥/凭据特征，已拒绝写入。")
+    if is_hub and PRIVATE_HOME_PATH_RE.search(clean):
+        raise WsError(f"母仓观察单{label}含本机私有目录路径，违反母仓公私分离红线，已拒绝写入。")
+    return clean
+
+
+def watchlist_age_days(iso_ts: str | None, *, now: datetime | None = None) -> float:
+    if not iso_ts:
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(iso_ts)
+    except ValueError:
+        return 0.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    cur = now or datetime.now(timezone.utc)
+    return max(0.0, (cur - dt.astimezone(timezone.utc)).total_seconds() / 86400.0)
+
+
+def classify_watchlist_item(item: dict, *, stale_days: int = LEARN_WATCH_STALE_DAYS, now: datetime | None = None) -> tuple[str, int]:
+    cnt = int(item.get("count") or 1)
+    age = int(watchlist_age_days(str(item.get("last_seen") or item.get("first_seen") or ""), now=now))
+    if cnt >= LEARN_WATCH_PROMOTE_THRESHOLD:
+        return "ready", age
+    if age >= stale_days:
+        return "stale", age
+    return "watching", age
+
+
+def format_watchlist_lines(items: dict, scope_label: str, *, stale_days: int = LEARN_WATCH_STALE_DAYS) -> tuple[list[str], int, int]:
+    out: list[str] = []
+    ready_cnt = 0
+    stale_cnt = 0
+    if not items:
+        return out, 0, 0
+    now = datetime.now(timezone.utc)
+    ordered = sorted(
+        items.values(),
+        key=lambda x: (-int(x.get("count") or 1), str(x.get("last_seen") or "")),
+    )
+    for it in ordered:
+        state, age = classify_watchlist_item(it, stale_days=stale_days, now=now)
+        cnt = int(it.get("count") or 1)
+        slug = str(it.get("slug") or "")
+        summary = str(it.get("summary") or "")
+        if state == "ready":
+            ready_cnt += 1
+            tag = f"待晋升 x{cnt}"
+        elif state == "stale":
+            stale_cnt += 1
+            tag = f"已过期 {cnt}/{LEARN_WATCH_PROMOTE_THRESHOLD}, {age}d"
+        else:
+            tag = f"观察中 {cnt}/{LEARN_WATCH_PROMOTE_THRESHOLD}"
+        out.append(f"  [{tag}] ({scope_label}) {slug}: {summary}")
+    return out, ready_cnt, stale_cnt
+
+
+def inspect_learning_budget(
+    proj: Path | None, *, include_hub: bool = True, base_ref: str = ""
+) -> tuple[list[str], list[str], list[str]]:
     """返回 (status_lines, warnings, errors)。`include_hub=False` 时仅校验目标业务仓水位与护栏。"""
     status_lines: list[str] = []
     warnings: list[str] = []
@@ -2873,31 +3014,92 @@ def inspect_learning_budget(proj: Path | None, *, include_hub: bool = True) -> t
                     errors.append(f"错法卡 {card.name} 含本机私有用户目录路径，违反母仓公私分离红线")
 
     if proj is not None and proj.is_dir() and proj != HUB_ROOT:
+        guard_cmd = [sys.executable, str(HARNESS_GUARD), str(proj), "--audit-json"]
+        if base_ref:
+            guard_cmd.extend(["--base", base_ref])
         audit_res = subprocess.run(
-            [sys.executable, str(HARNESS_GUARD), str(proj), "--audit-json"],
+            guard_cmd,
             capture_output=True,
             text=True,
             cwd=str(proj),
         )
         audit = json.loads(audit_res.stdout) if (audit_res.returncode == 0 and audit_res.stdout.strip()) else None
 
-        status_lines.append(f"\n=== 2. 项目模块就近契约（Tier 1 Module AGENTS.md）水位：{proj.name} ===")
+        status_lines.append(f"\n=== 2. 项目模块就近契约（Tier 1 Module AGENTS.md）密度与水位：{proj.name} ===")
+        mod_entries: list[dict] = []
         if audit is not None and isinstance(audit.get("module_agents"), list):
-            mod_entries = [(item["file"], int(item["lines"])) for item in audit["module_agents"]]
+            mod_entries = list(audit["module_agents"])
         else:
-            mod_entries = [(mf.relative_to(proj).as_posix(), count_nonempty_lines(mf)) for mf in find_module_agents_files(proj)]
+            for mf in find_module_agents_files(proj):
+                txt = mf.read_text(encoding="utf-8", errors="replace")
+                ne = [(i, ln.strip()) for i, ln in enumerate(txt.splitlines(), start=1) if ln.strip()]
+                mod_entries.append(
+                    {
+                        "file": mf.relative_to(proj).as_posix(),
+                        "lines": len(ne),
+                        "total_chars": sum(len(s) for _, s in ne),
+                        "max_line_chars": max((len(s) for _, s in ne), default=0),
+                        "warn_long_lines": [{"line": i, "chars": len(s)} for i, s in ne if len(s) > MODULE_AGENTS_WARN_LINE_CHARS],
+                        "extreme_long_lines": [{"line": i, "chars": len(s)} for i, s in ne if len(s) > MODULE_AGENTS_MAX_LINE_CHARS],
+                        "diff_long_lines": [],
+                    }
+                )
         if not mod_entries:
             status_lines.append("  （当前尚未创建子模块 AGENTS.md；简单模块无需建文件，机械边界优先写入 .harness-rules.json）")
-        for rel, n_lines in mod_entries:
+        for item in mod_entries:
+            rel = str(item["file"])
+            n_lines = int(item.get("lines") or 0)
+            total_chars = int(item.get("total_chars") or 0)
+            max_line_chars = int(item.get("max_line_chars") or 0)
+            warn_long = list(item.get("warn_long_lines") or [])
+            extreme_long = list(item.get("extreme_long_lines") or [])
+            diff_long = list(item.get("diff_long_lines") or [])
+
+            has_err = False
+            has_warn = False
             if n_lines > MODULE_AGENTS_MAX_LINES:
-                tag = "OVER"
+                has_err = True
                 errors.append(f"{rel} 非空行数超硬上限（{n_lines} > {MODULE_AGENTS_MAX_LINES}）")
-            elif n_lines >= MODULE_AGENTS_WARN_LINES:
-                tag = "WARN"
-                warnings.append(f"{rel} 已用 {n_lines}/{MODULE_AGENTS_MAX_LINES} 行：建议将机械约束毕业至 .harness-rules.json 并删旧字")
-            else:
-                tag = "OK"
-            status_lines.append(f"  [{tag}] {rel}: {n_lines}/{MODULE_AGENTS_MAX_LINES} 非空行")
+            if total_chars > MODULE_AGENTS_MAX_TOTAL_CHARS:
+                has_err = True
+                errors.append(
+                    f"{rel} 全文总字数超硬上限（{total_chars} > {MODULE_AGENTS_MAX_TOTAL_CHARS} 字）："
+                    "请删掉测试已兜住的局部流水账或将机械规则升格至 .harness-rules.json（禁硬缩写或私删核心老规则）"
+                )
+            if extreme_long:
+                has_err = True
+                desc = ", ".join(f"L{x['line']}({x['chars']}字)" for x in extreme_long[:4])
+                errors.append(
+                    f"{rel} 存在极端串烧单行超硬上限（>{MODULE_AGENTS_MAX_LINE_CHARS} 字）：{desc}，"
+                    "请拆精简或删掉测试已兜住的局部实现细节"
+                )
+            if diff_long:
+                has_err = True
+                desc = ", ".join(f"L{x['line']}({x['chars']}字)" for x in diff_long[:4])
+                errors.append(
+                    f"{rel} 本分支新增/修改单行超增量硬上限（>{MODULE_AGENTS_DIFF_MAX_LINE_CHARS} 字）：{desc}，"
+                    "1 条只写 1 件事（≤1 句），严禁把多条压成超长串烧"
+                )
+
+            if not has_err:
+                if n_lines >= MODULE_AGENTS_WARN_LINES:
+                    has_warn = True
+                    warnings.append(f"{rel} 已用 {n_lines}/{MODULE_AGENTS_MAX_LINES} 行：建议将机械约束毕业至 .harness-rules.json 并删旧字")
+                if total_chars > MODULE_AGENTS_WARN_TOTAL_CHARS:
+                    has_warn = True
+                    warnings.append(f"{rel} 全文达 {total_chars} 字（建议 ≤{MODULE_AGENTS_WARN_TOTAL_CHARS} 字）：请定期清理测试已兜住的局部细节")
+                if warn_long:
+                    has_warn = True
+                    desc = ", ".join(f"L{x['line']}({x['chars']}字)" for x in warn_long[:4])
+                    warnings.append(
+                        f"{rel} 有 {len(warn_long)} 行偏胖（>{MODULE_AGENTS_WARN_LINE_CHARS} 字：{desc}）："
+                        "疑似多条串烧，建议精简为 1 条 ≤1 句或升格至 .harness-rules.json"
+                    )
+
+            tag = "OVER" if has_err else ("WARN" if has_warn else "OK")
+            status_lines.append(
+                f"  [{tag}] {rel}: {n_lines}/{MODULE_AGENTS_MAX_LINES} 非空行 | {total_chars}/{MODULE_AGENTS_MAX_TOTAL_CHARS} 字 | 最长单行 {max_line_chars} 字"
+            )
 
         status_lines.append(f"\n=== 3. 项目代码硬防线（Tier 3 .harness-rules.json）与豁免债水位：{proj.name} ===")
         if audit is None:
@@ -2940,11 +3142,212 @@ def inspect_learning_budget(proj: Path | None, *, include_hub: bool = True) -> t
                     f"过期占位债 {st['file']}:{st['line']} `stub-ok({st['detail']})` -> 关联切片 `{si['slice']}` 已为 `{si['status']}`，请清理占位并补齐真实实现"
                 )
 
+    watch_lines: list[str] = []
+    ready_total = 0
+    stale_total = 0
+    if proj is not None and proj.is_dir() and proj != HUB_ROOT:
+        proj_wl = load_watchlist_data(resolve_project_watchlist_path(proj))
+        pl, pr, ps = format_watchlist_lines(proj_wl.get("items") or {}, proj.name)
+        watch_lines.extend(pl)
+        ready_total += pr
+        stale_total += ps
+    if include_hub:
+        hub_wl = load_watchlist_data(get_hub_watchlist_path())
+        hl, hr, hs = format_watchlist_lines(hub_wl.get("items") or {}, "hub")
+        watch_lines.extend(hl)
+        ready_total += hr
+        stale_total += hs
+    if watch_lines:
+        status_lines.append(f"\n=== 4. 复现观察单（≥{LEARN_WATCH_PROMOTE_THRESHOLD} 次晋升门槛，0 常驻 Token）===")
+        status_lines.extend(watch_lines[:12])
+        if len(watch_lines) > 12:
+            status_lines.append(f"  ... 其余 {len(watch_lines) - 12} 条请运行 `ws learn watch list` 查看")
+        if ready_total > 0:
+            warnings.append(f"观察单有 {ready_total} 项已复现 ≥{LEARN_WATCH_PROMOTE_THRESHOLD} 次，达到正式沉淀门槛（确认落盘后请 `ws learn watch done <slug>` 消项）")
+        if stale_total > 0:
+            warnings.append(f"观察单有 {stale_total} 项超 {LEARN_WATCH_STALE_DAYS} 天未复发，可运行 `ws learn watch prune` 清理")
+
     return status_lines, warnings, errors
+
+
+def print_learn_help() -> None:
+    print(
+        "用法:\n"
+        "  ws learn [status|check] [project_dir]                               查看或核验母仓错法卡、项目模块契约密度与观察单\n"
+        "  ws learn watch add <slug> \"<1句话症状与根因>\" [--hub] [--note ...]  记录常规软经验（同 slug 再次记录自动 +1，达 ≥2 次提示晋升）\n"
+        "  ws learn watch list [--hub] [--all] [--project <dir>]               查看观察单计数与待晋升项\n"
+        "  ws learn watch done <slug> [--hub] [--project <dir>]                已晋升正式落盘，消项移除\n"
+        "  ws learn watch drop <slug> [--hub] [--project <dir>]                确认属偶发噪音，直接丢弃\n"
+        "  ws learn watch prune [--hub] [--project <dir>] [--days 60]          清理超期未复发的 count=1 观察项"
+    )
+
+
+def resolve_watch_target(is_hub: bool, project_raw: str) -> tuple[Path, str, bool]:
+    if is_hub:
+        return get_hub_watchlist_path(), "hub", True
+    proj: Path | None = None
+    if project_raw:
+        proj = Path(project_raw).expanduser().resolve()
+        if not proj.is_dir():
+            raise WsError(f"找不到项目目录：{proj}")
+    else:
+        cwd = Path.cwd().resolve()
+        if cwd != HUB_ROOT and (cwd / "AGENTS.md").is_file():
+            proj = cwd
+        elif cwd == HUB_ROOT:
+            return get_hub_watchlist_path(), "hub", True
+        else:
+            common = resolve_common_git_dir_for(cwd)
+            if common is not None and common.parent.resolve() != HUB_ROOT:
+                proj = cwd
+    if proj is None or proj == HUB_ROOT:
+        return get_hub_watchlist_path(), "hub", True
+    wl_path = resolve_project_watchlist_path(proj)
+    if wl_path is None:
+        raise WsError(f"目录 {proj} 未初始化 Git 仓库，无法定位项目观察单；若记录跨项目通用经验请加 `--hub`。")
+    return wl_path, proj.name, False
+
+
+def cmd_learn_watch(watch_args: list[str]) -> int:
+    if not watch_args or watch_args[0] in ("-h", "--help"):
+        print_learn_help()
+        return 0
+    sub = watch_args[0]
+    rest = watch_args[1:]
+
+    p = argparse.ArgumentParser(prog=f"ws learn watch {sub}", allow_abbrev=False)
+    p.add_argument("--hub", action="store_true", help="操作母仓跨项目观察单（存于库外，严禁含私有路径与密钥）")
+    p.add_argument("--project", default="", help="指定业务项目目录（默认自动探测当前目录）")
+    if sub == "add":
+        p.add_argument("slug", help="短标识（小写字母/数字/-/_，同 slug 再记自动累次 +1）")
+        p.add_argument("summary", help="1 句话症状与根因（≤220 字）")
+        p.add_argument("--note", default="", help="可选：本次触发场景简注")
+    elif sub == "list":
+        p.add_argument("--all", action="store_true", help="同时列出当前项目与母仓观察单")
+        p.add_argument("--days", type=int, default=LEARN_WATCH_STALE_DAYS, help=f"判定过期的未复发天数（默认 {LEARN_WATCH_STALE_DAYS}）")
+    elif sub in ("done", "drop"):
+        p.add_argument("slug", help="要消项或丢弃的观察项 slug")
+    elif sub == "prune":
+        p.add_argument("--days", type=int, default=LEARN_WATCH_STALE_DAYS, help=f"清理超过多少天未复发的 count=1 条目（默认 {LEARN_WATCH_STALE_DAYS}）")
+    else:
+        raise WsError(f"未知 `ws learn watch` 子命令：{sub}（支持 add / list / done / drop / prune）。")
+
+    try:
+        ns = p.parse_args(rest)
+    except SystemExit as exc:
+        return int(exc.code or 0)
+
+    if sub == "list":
+        scopes: list[tuple[Path, str]] = []
+        if ns.all:
+            if ns.project or (Path.cwd().resolve() != HUB_ROOT and resolve_common_git_dir_for(Path.cwd().resolve()) is not None):
+                try:
+                    p_path, p_label, p_is_hub = resolve_watch_target(False, ns.project)
+                    if not p_is_hub:
+                        scopes.append((p_path, p_label))
+                except WsError:
+                    pass
+            scopes.append((get_hub_watchlist_path(), "hub"))
+        else:
+            t_path, t_label, _ = resolve_watch_target(ns.hub, ns.project)
+            scopes.append((t_path, t_label))
+
+        any_out = False
+        for s_path, s_label in scopes:
+            data = load_watchlist_data(s_path)
+            lines, _, _ = format_watchlist_lines(data.get("items") or {}, s_label, stale_days=max(1, ns.days))
+            if lines:
+                any_out = True
+                print(f"=== 观察单 ({s_label}) ===")
+                for ln in lines:
+                    print(ln)
+        if not any_out:
+            print("观察单当前为空（0 条待观察项）。")
+        return 0
+
+    wl_path, scope_label, is_hub = resolve_watch_target(ns.hub, ns.project)
+    data = load_watchlist_data(wl_path)
+    items = dict(data.get("items") or {})
+
+    if sub == "add":
+        slug = ns.slug.strip().lower()
+        if not LEARN_WATCH_SLUG_RE.match(slug):
+            raise WsError(f"slug `{ns.slug}` 不合法：需为 2–48 位小写字母/数字/`-`/`_`，且以字母或数字开头。")
+        summary = validate_watchlist_text(ns.summary, is_hub=is_hub, label="摘要")
+        note = validate_watchlist_text(ns.note, is_hub=is_hub, label="备注") if ns.note.strip() else ""
+        now_str = datetime.now().astimezone().isoformat(timespec="seconds")
+        hit_entry: dict[str, str] = {"at": now_str}
+        if note:
+            hit_entry["note"] = note
+        if slug in items and isinstance(items[slug], dict):
+            cur = dict(items[slug])
+            cur["count"] = int(cur.get("count") or 1) + 1
+            cur["summary"] = summary
+            cur["last_seen"] = now_str
+            hits = list(cur.get("hits") or [])
+            hits.append(hit_entry)
+            cur["hits"] = hits[-10:]
+            items[slug] = cur
+        else:
+            items[slug] = {
+                "slug": slug,
+                "summary": summary,
+                "count": 1,
+                "first_seen": now_str,
+                "last_seen": now_str,
+                "hits": [hit_entry],
+            }
+        data["items"] = items
+        save_watchlist_data(wl_path, data)
+        cnt = int(items[slug]["count"])
+        if cnt >= LEARN_WATCH_PROMOTE_THRESHOLD:
+            print(f"[{scope_label}] 已累次命中 `{slug}`（count={cnt}）：{summary}")
+            print(f"  [可晋升] 该问题已复现 {cnt} 次，达到正式沉淀门槛；确认落盘后请运行 `ws learn watch done {slug}{' --hub' if is_hub else ''}` 消项。")
+        else:
+            print(f"[{scope_label}] 已记入观察单 `{slug}`（{cnt}/{LEARN_WATCH_PROMOTE_THRESHOLD}，暂不写正式文档）：{summary}")
+        return 0
+
+    if sub in ("done", "drop"):
+        slug = ns.slug.strip().lower()
+        if slug not in items:
+            raise WsError(f"[{scope_label}] 观察单中不存在 `{slug}`。")
+        removed = items.pop(slug)
+        data["items"] = items
+        save_watchlist_data(wl_path, data)
+        verb = "已晋升消项" if sub == "done" else "已丢弃偶发项"
+        print(f"[{scope_label}] {verb} `{slug}`（累计 {removed.get('count', 1)} 次）。")
+        return 0
+
+    if sub == "prune":
+        days = max(1, int(ns.days))
+        now = datetime.now(timezone.utc)
+        kept: dict = {}
+        pruned: list[str] = []
+        for slug, it in items.items():
+            state, _ = classify_watchlist_item(it, stale_days=days, now=now)
+            if state == "stale":
+                pruned.append(slug)
+            else:
+                kept[slug] = it
+        if pruned:
+            data["items"] = kept
+            save_watchlist_data(wl_path, data)
+            print(f"[{scope_label}] 已清理 {len(pruned)} 条超 {days} 天未复发的偶发观察项：{', '.join(sorted(pruned))}")
+        else:
+            print(f"[{scope_label}] 无需清理（无超 {days} 天未复发的 count=1 条目）。")
+        return 0
+
+    return 0
 
 
 def cmd_learn(args):
     learn_args = list(getattr(args, "learn_args", []) or [])
+    if learn_args and learn_args[0] in ("-h", "--help"):
+        print_learn_help()
+        return 0
+    if learn_args and learn_args[0] == "watch":
+        return cmd_learn_watch(learn_args[1:])
+
     action = "status"
     proj_raw = ""
     if learn_args:
@@ -2952,11 +3355,11 @@ def cmd_learn(args):
             action = learn_args[0]
             proj_raw = learn_args[1] if len(learn_args) > 1 else ""
             if len(learn_args) > 2:
-                raise WsError("参数过多。用法：`ws learn [status|check] [project_dir]`。")
+                raise WsError("参数过多。用法：`ws learn [status|check] [project_dir]` 或 `ws learn watch ...`。")
         else:
             proj_raw = learn_args[0]
             if len(learn_args) > 1:
-                raise WsError("参数不合法。用法：`ws learn [status|check] [project_dir]`。")
+                raise WsError("参数不合法。用法：`ws learn [status|check] [project_dir]` 或 `ws learn watch ...`。")
 
     proj: Path | None = None
     if proj_raw:
@@ -2976,7 +3379,7 @@ def cmd_learn(args):
         if action == "check":
             return 1
     elif action == "check":
-        print("经验飞轮容量与公私分离检查通过。")
+        print("经验飞轮容量与公私分离检查通过（含契约密度守卫）。")
     return 0
 
 
@@ -3232,11 +3635,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_learn = sub.add_parser(
         "learn",
-        usage="ws learn [status|check] [project_dir]",
-        help="查看或核验母仓错法模式卡（playbooks/）与项目模块契约水位",
+        add_help=False,
+        usage="ws learn [status|check|watch] ...",
+        help="查看/核验错法卡、模块契约密度与复现计数观察单（status/check/watch）",
         allow_abbrev=False,
     )
-    p_learn.add_argument("learn_args", nargs="*", metavar="ARGS", help="status（默认）或 check，及可选项目路径")
+    p_learn.add_argument("learn_args", nargs=argparse.REMAINDER, metavar="ARGS", help="status/check/watch 及相关参数")
     p_learn.set_defaults(func=cmd_learn)
 
     p_audit = sub.add_parser(
@@ -3256,9 +3660,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
-    if len(sys.argv) >= 2 and sys.argv[1] == "audit":
+    if len(sys.argv) >= 2 and sys.argv[1] in ("audit", "learn"):
         try:
-            res = cmd_audit(argparse.Namespace(audit_args=sys.argv[2:]))
+            if sys.argv[1] == "audit":
+                res = cmd_audit(argparse.Namespace(audit_args=sys.argv[2:]))
+            else:
+                res = cmd_learn(argparse.Namespace(learn_args=sys.argv[2:]))
         except WsError as exc:
             print(f"错误：{exc}", file=sys.stderr)
             return 1

@@ -2860,6 +2860,212 @@ class HarnessTestSuite(unittest.TestCase):
         self.assertNotIn("sk-live1234567890abcdef", dig_txt)
         self.assertNotIn("/Users/bob/", dig_txt)
 
+    def test_30_crystallization_density_watchlist_and_audit_health(self):
+        """验证防串烧 A 软硬分级守卫、ws learn watch 计数观察单（含跨 worktree 共享与脱敏）及 ws audit 沉淀体检。"""
+        proj = self.tmp_path / "learn-quality-app"
+        proj.mkdir()
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "init", str(proj), "--name", "LearnApp", "--mode", "build"]).returncode,
+            0,
+        )
+        (proj / "src" / "core").mkdir(parents=True)
+        (proj / "src" / "core" / "calc.py").write_text("VAL = 1\n", encoding="utf-8")
+        mod_agents = proj / "src" / "core" / "AGENTS.md"
+
+        hub_wl_file = self.tmp_path / "hub-watchlist.json"
+        wl_env = {"WS_LEARN_HUB_WATCHLIST": str(hub_wl_file)}
+
+        # 1) 正常紧凑模块 AGENTS.md：全量/增量与 ws learn check 全绿且无胖行告警
+        mod_agents.write_text("# Module: core\n- 核心口径：金额统一按整数分结算。\n", encoding="utf-8")
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "init"], cwd=proj).returncode, 0)
+
+        chk_ok = self.run_cmd(["python3", str(WS_BIN), "learn", "check", str(proj)], env_override=wl_env)
+        self.assertEqual(chk_ok.returncode, 0, chk_ok.stdout + chk_ok.stderr)
+        self.assertNotIn("偏胖", chk_ok.stdout)
+
+        # 2) 存量偏胖单行（135 字 > 120 软警、180 字 < 240 极端硬上限）：不炸全量门禁，但 ws learn status 亮 [WARN]
+        legacy_180 = "- 存量老约束：" + "甲" * 172
+        self.assertEqual(len(legacy_180), 180)
+        mod_agents.write_text(f"# Module: core\n{legacy_180}\n", encoding="utf-8")
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=proj).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "docs: legacy fat line"], cwd=proj).returncode, 0)
+
+        full_legacy_ok = self.run_cmd(["python3", str(HARNESS_GUARD), str(proj)])
+        self.assertEqual(full_legacy_ok.returncode, 0, full_legacy_ok.stdout + full_legacy_ok.stderr)
+        st_warn = self.run_cmd(["python3", str(WS_BIN), "learn", "status", str(proj)], env_override=wl_env)
+        self.assertEqual(st_warn.returncode, 0)
+        self.assertIn("[WARN]", st_warn.stdout)
+        self.assertIn("偏胖", st_warn.stdout)
+
+        # 3) 极端串烧单行（250 字 > 240）与全文总字数超限（> 3200 字）：全量 harness_guard 与 ws learn check 硬拦
+        extreme_line = "- 极端串烧：" + "乙" * 245
+        mod_agents.write_text(f"# Module: core\n{extreme_line}\n", encoding="utf-8")
+        ext_guard = self.run_cmd(["python3", str(HARNESS_GUARD), str(proj)])
+        self.assertEqual(ext_guard.returncode, 1)
+        self.assertIn("极端串烧", ext_guard.stderr)
+        ext_learn = self.run_cmd(["python3", str(WS_BIN), "learn", "check", str(proj)], env_override=wl_env)
+        self.assertEqual(ext_learn.returncode, 1)
+        self.assertIn("极端串烧", ext_learn.stderr)
+
+        fat_total = "\n".join(f"{i}. " + "丙" * 175 for i in range(1, 21)) + "\n"
+        mod_agents.write_text(fat_total, encoding="utf-8")
+        tot_guard = self.run_cmd(["python3", str(HARNESS_GUARD), str(proj)])
+        self.assertEqual(tot_guard.returncode, 1)
+        self.assertIn("全文达", tot_guard.stderr)
+
+        # 恢复存量 180 字基线并开并行线，验证增量新行 > 160 字在 --diff 与 ws line distill 均硬拦，且不误伤未改老行
+        mod_agents.write_text(f"# Module: core\n{legacy_180}\n", encoding="utf-8")
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "line", "new", "dense-check", str(proj), "--lane", "fast"]).returncode,
+            0,
+        )
+        wt = self.tmp_path / "worktrees" / "learn-quality-app" / "dense-check"
+        wt_agents = wt / "src" / "core" / "AGENTS.md"
+        new_175 = "- 本次新增串烧：" + "丁" * 166
+        self.assertEqual(len(new_175), 175)
+        wt_agents.write_text(f"# Module: core\n{legacy_180}\n{new_175}\n", encoding="utf-8")
+
+        diff_fail = self.run_cmd(["python3", str(HARNESS_GUARD), str(wt), "--diff"])
+        self.assertEqual(diff_fail.returncode, 1)
+        self.assertIn("增量硬上限", diff_fail.stderr)
+        self.assertIn(":3:", diff_fail.stderr)
+        self.assertNotIn(":2:", diff_fail.stderr)
+
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=wt).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "--no-verify", "-m", "wip fat new line"], cwd=wt).returncode, 0)
+        dist_fail = self.run_cmd(["python3", str(WS_BIN), "line", "distill"], cwd=wt, env_override=wl_env)
+        self.assertNotEqual(dist_fail.returncode, 0)
+        self.assertIn("增量硬上限", dist_fail.stderr)
+
+        # 将新增行精简为 ≤ 1 句后，distill 放行（保留未改动的存量 180 字老行不炸仓）
+        wt_agents.write_text(f"# Module: core\n{legacy_180}\n- 新增精简不变量：结算前校验币种。\n", encoding="utf-8")
+        self.assertEqual(self.run_cmd(["git", "add", "-A"], cwd=wt).returncode, 0)
+        self.assertEqual(self.run_cmd(["git", "commit", "-m", "docs: slim new invariant"], cwd=wt).returncode, 0)
+        dist_ok = self.run_cmd(["python3", str(WS_BIN), "line", "distill"], cwd=wt, env_override=wl_env)
+        self.assertEqual(dist_ok.returncode, 0, dist_ok.stdout + dist_ok.stderr)
+
+        # 4) ws learn watch：项目观察单存于 .git/（0 Git 污染且跨 worktree 共享），同 slug 自动累次至 count>=2 提示晋升
+        w1 = self.run_cmd(
+            ["python3", str(WS_BIN), "learn", "watch", "add", "retry-jitter", "轮询退避缺少抖动导致瞬时并发抖动"],
+            cwd=proj,
+            env_override=wl_env,
+        )
+        self.assertEqual(w1.returncode, 0, w1.stdout + w1.stderr)
+        self.assertIn("1/2", w1.stdout)
+        self.assertEqual(self.run_cmd(["git", "status", "--porcelain"], cwd=proj).stdout.strip(), "")
+
+        w2 = self.run_cmd(
+            ["python3", str(WS_BIN), "learn", "watch", "add", "retry-jitter", "轮询退避缺少抖动导致瞬时并发抖动", "--note", "第二次复现"],
+            cwd=wt,
+            env_override=wl_env,
+        )
+        self.assertEqual(w2.returncode, 0, w2.stdout + w2.stderr)
+        self.assertIn("可晋升", w2.stdout)
+        self.assertIn("count=2", w2.stdout)
+
+        st_ready = self.run_cmd(["python3", str(WS_BIN), "learn", "status", str(proj)], env_override=wl_env)
+        self.assertIn("待晋升 x2", st_ready.stdout)
+        self.assertIn("retry-jitter", st_ready.stdout)
+
+        wdone = self.run_cmd(["python3", str(WS_BIN), "learn", "watch", "done", "retry-jitter"], cwd=proj, env_override=wl_env)
+        self.assertEqual(wdone.returncode, 0, wdone.stdout + wdone.stderr)
+        self.assertIn("已晋升消项", wdone.stdout)
+
+        # 5) 母仓观察单：拒写密钥与本机路径，支持累次晋升与超 60 天过期 prune（不误删已达 count>=2 条目）
+        bad_sec = self.run_cmd(
+            ["python3", str(WS_BIN), "learn", "watch", "add", "bad-sec", "包含密钥 sk-live1234567890abcdef", "--hub"],
+            env_override=wl_env,
+        )
+        self.assertNotEqual(bad_sec.returncode, 0)
+        self.assertIn("敏感密钥", bad_sec.stderr)
+
+        bad_path = self.run_cmd(
+            ["python3", str(WS_BIN), "learn", "watch", "add", "bad-path", "读取 /Users/alice/code/foo 失败", "--hub"],
+            env_override=wl_env,
+        )
+        self.assertNotEqual(bad_path.returncode, 0)
+        self.assertIn("私有目录路径", bad_path.stderr)
+
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "learn", "watch", "add", "review-drift", "二轮复核仍扩范围重写测试", "--hub"], env_override=wl_env).returncode,
+            0,
+        )
+        h2 = self.run_cmd(["python3", str(WS_BIN), "learn", "watch", "add", "review-drift", "二轮复核仍扩范围重写测试", "--hub"], env_override=wl_env)
+        self.assertEqual(h2.returncode, 0)
+        self.assertIn("可晋升", h2.stdout)
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "learn", "watch", "add", "stale-once", "一次性偶发环境抖动", "--hub"], env_override=wl_env).returncode,
+            0,
+        )
+        wl_raw = json.loads(hub_wl_file.read_text(encoding="utf-8"))
+        wl_raw["items"]["stale-once"]["last_seen"] = "2026-01-01T00:00:00+00:00"
+        hub_wl_file.write_text(json.dumps(wl_raw, ensure_ascii=False), encoding="utf-8")
+
+        pr = self.run_cmd(["python3", str(WS_BIN), "learn", "watch", "prune", "--hub", "--days", "60"], env_override=wl_env)
+        self.assertEqual(pr.returncode, 0, pr.stdout + pr.stderr)
+        self.assertIn("stale-once", pr.stdout)
+        wl_after = json.loads(hub_wl_file.read_text(encoding="utf-8"))
+        self.assertNotIn("stale-once", wl_after["items"])
+        self.assertIn("review-drift", wl_after["items"])
+
+        # 6) ws audit 沉淀质量与错法卡命中体检 + 母仓观察单联动
+        brain = self.tmp_path / "lh-agy" / "brain"
+        cfg_file = self.tmp_path / "lh-cfg.json"
+        state_dir = self.tmp_path / "lh-state"
+        tf = brain / "sess-lh1" / ".system_generated" / "logs" / "transcript.jsonl"
+        tf.parent.mkdir(parents=True, exist_ok=True)
+        evts = [
+            {"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-11-30T10:00:00Z", "content": "<USER_REQUEST>验收通过收线</USER_REQUEST>"},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-11-30T10:00:01Z",
+                "model": "gemini-4-neon-xhigh",
+                "input_tokens": 800,
+                "cache_read_tokens": 1200,
+                "output_tokens": 90,
+                "tool_calls": [
+                    {"name": "read_file", "args": {"Path": '"/Users/bob/code/demo-app/.agents/skills/compound-learn/SKILL.md"'}},
+                    {"name": "read_file", "args": {"Path": '"/Users/bob/code/agent-harness/harness/playbooks/INDEX.md"'}},
+                    {"name": "read_file", "args": {"Path": '"/Users/bob/code/agent-harness/harness/playbooks/F05-data-growth-and-read-amplification.md"'}},
+                    {"name": "edit_file", "args": {"Path": '"/Users/bob/code/demo-app/src/core/AGENTS.md"'}},
+                    {"name": "edit_file", "args": {"Path": '"/Users/bob/code/demo-app/.harness-rules.json"'}},
+                    {"name": "run_command", "args": {"CommandLine": '"~/code/agent-harness/bin/ws line finish demo --note ok"'}},
+                ],
+            },
+        ]
+        tf.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in evts) + "\n", encoding="utf-8")
+        ts = time.time() - 7200
+        os.utime(tf, (ts, ts))
+
+        self.assertEqual(
+            self.run_cmd(["python3", str(WS_BIN), "audit", "--config", str(cfg_file), "--state-dir", str(state_dir), "init-config", "--source", f"agy-1={brain}"]).returncode,
+            0,
+        )
+        sc = self.run_cmd(
+            ["python3", str(WS_BIN), "audit", "--config", str(cfg_file), "--state-dir", str(state_dir), "scan"],
+            env_override=wl_env,
+        )
+        self.assertEqual(sc.returncode, 0, sc.stdout + sc.stderr)
+        lj = json.loads((state_dir / "reports" / "latest.json").read_text(encoding="utf-8"))
+        lh = lj["learning_health"]
+        self.assertEqual(lh["playbook_index_reads"], 1)
+        self.assertEqual(lh["playbook_card_reads"].get("F05-data-growth-and-read-amplification.md"), 1)
+        self.assertIn("F03-stochastic-ai-and-flaky-bugs.md", lh["cold_playbook_cards"])
+        self.assertEqual(lh["biz_distill_sessions"], 1)
+        self.assertEqual(lh["distill_with_compound_learn"], 1)
+        self.assertEqual(lh["distill_with_mod_agents"], 1)
+        self.assertEqual(lh["distill_with_harness_rules"], 1)
+        self.assertEqual(len(lh["hub_watchlist_ready"]), 1)
+        self.assertEqual(lh["hub_watchlist_ready"][0]["slug"], "review-drift")
+
+        md_txt = (state_dir / "reports" / "latest.md").read_text(encoding="utf-8")
+        self.assertIn("5.1 沉淀质量与错法卡命中体检", md_txt)
+        self.assertIn("[待晋升 x2]", md_txt)
+        self.assertIn("review-drift", md_txt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

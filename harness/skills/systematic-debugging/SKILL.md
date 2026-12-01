@@ -51,4 +51,4 @@ AI 排障最致命的两大通病是**“未取证盲猜代码”**与**“最�
 ## 第 5 步：零上下文治本复核与经验进化（Cure Audit & Learn）
 
 1. 交工前调用 `adversarial-review` 的**「关卡 C：故障修复治本审查」**，由零上下文只读子代理独立挑刺 `git diff`。
-2. 调用 `compound-learn` 按归属分流沉淀：业务根因与防回归规则（优先 `.harness-rules.json` / 回归测试，其次模块 `AGENTS.md`）随本线落入业务仓；若提炼出跨项目通用模式，经用户确认后输出脱敏交接块另在 `agent-harness` 沉淀，让系统同类错不再犯第二次。
+2. 调用 `compound-learn` 按「精中精」漏斗与归属分流评估（默认均可「无」，严禁复述测试已兜住的细节）：全局高危根因或机械硬防线（`.harness-rules.json` / 回归测试）随本线落入业务仓，拿不准是否偶发的常规坑先用 `ws learn watch add` 计数达 ≥2 次再升格；若提炼出跨项目通用工程模式，先实读母仓查重并预告 1–3 行摘要，经用户明确点头后当场落库 `agent-harness` 并跑绿 `tests/test_harness.py`。

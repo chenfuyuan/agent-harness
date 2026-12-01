@@ -19,7 +19,7 @@
      `todo!()` / `unimplemented!()`、独立 `placeholder` 注释，除非标 `stub-ok(<具体原因或切片号>)`；
    - 单行与跨行 Python 空 `except ...: pass/...` 及 JS/TS 空/纯注释 `catch {}`，除非标 `ignore-ok`。
 4. 过期占位债硬拦：若 `stub-ok(slice-NN)` 指向的 `design/slices/NN-*.md` 状态已为 `verified`/`used`/`done`，直接报错拦截。
-5. 模块就近契约瘦身预算：守护子目录 `AGENTS.md` 非空行硬上限 25 行（建议 ≤20 行，简单模块可不建）。
+5. 模块就近契约瘦身与防串烧预算：守护子目录 `AGENTS.md` 非空行硬上限 25 行、全文总字数硬上限 3200 字、全量极端单行硬上限 240 字，以及增量新行硬上限 160 字（软警 >120 字 / >1800 字，绝不约束业务源码行数）。
 6. `--audit-json`：输出 Tier 3 规则数、豁免债账本与过期占位清单，供 `ws learn` 透明审计。
 """
 from __future__ import annotations
@@ -50,6 +50,15 @@ RULES_FILENAME = ".harness-rules.json"
 ALLOWED_RULES_TOP_KEYS = {"ignore_paths", "public_entries", "layer_bans", "pattern_bans"}
 
 MAX_MODULE_AGENTS_NONEMPTY_LINES = 25
+WARN_MODULE_AGENTS_LINE_CHARS = 120
+MAX_MODULE_AGENTS_DIFF_LINE_CHARS = 160
+MAX_MODULE_AGENTS_LINE_CHARS = 240
+WARN_MODULE_AGENTS_TOTAL_CHARS = 1800
+MAX_MODULE_AGENTS_TOTAL_CHARS = 3200
+AGENTS_REMEDIATION_HINT = (
+    "请优先删掉测试已兜住的局部实现流水账，或将机械约束升格进 `.harness-rules.json`"
+    "（严禁靠压缩成难懂缩写或私删核心老规则凑数；若全为真精华仍超限，请向用户汇报裁决）"
+)
 
 STUB_RE = re.compile(
     r"(?://|#|\*)\s*(TODO|FIXME|HACK|XXX)\b"
@@ -1142,6 +1151,7 @@ def scan_project(
     problems.extend(rule_errors)
 
     diff_map = collect_diff_line_map(root, base_ref=base_ref) if diff_only else None
+    agents_diff_map = diff_map if diff_only else (collect_diff_line_map(root, base_ref=base_ref) if base_ref else None)
     closed_slices = parse_closed_slices(root)
 
     # 先收集模块 AGENTS.md 声明，再由 `.harness-rules.json` 的 `public_entries` 覆盖（规则文件为唯一事实源）
@@ -1170,13 +1180,68 @@ def scan_project(
                 if at_root:
                     continue
                 txt = fpath.read_text(encoding="utf-8", errors="replace")
-                non_empty = [ln for ln in txt.splitlines() if ln.strip()]
-                module_agents_stats.append({"file": rel, "lines": len(non_empty)})
-                if len(non_empty) > MAX_MODULE_AGENTS_NONEMPTY_LINES:
+                raw_lines = txt.splitlines()
+                non_empty_entries = [(idx, ln.strip()) for idx, ln in enumerate(raw_lines, start=1) if ln.strip()]
+                total_chars = sum(len(s) for _, s in non_empty_entries)
+                max_line_chars = max((len(s) for _, s in non_empty_entries), default=0)
+                warn_long_lines = [
+                    {"line": idx, "chars": len(s)}
+                    for idx, s in non_empty_entries
+                    if len(s) > WARN_MODULE_AGENTS_LINE_CHARS
+                ]
+                extreme_long_lines = [
+                    {"line": idx, "chars": len(s)}
+                    for idx, s in non_empty_entries
+                    if len(s) > MAX_MODULE_AGENTS_LINE_CHARS
+                ]
+                changed_agent_lines = agents_diff_map.get(rel) if agents_diff_map is not None else None
+                diff_long_lines = [
+                    {"line": idx, "chars": len(s)}
+                    for idx, s in non_empty_entries
+                    if changed_agent_lines is not None and idx in changed_agent_lines and len(s) > MAX_MODULE_AGENTS_DIFF_LINE_CHARS
+                ]
+                module_agents_stats.append(
+                    {
+                        "file": rel,
+                        "lines": len(non_empty_entries),
+                        "total_chars": total_chars,
+                        "max_line_chars": max_line_chars,
+                        "warn_long_lines": warn_long_lines,
+                        "extreme_long_lines": extreme_long_lines,
+                        "diff_long_lines": diff_long_lines,
+                    }
+                )
+                if len(non_empty_entries) > MAX_MODULE_AGENTS_NONEMPTY_LINES:
                     problems.append(
-                        f"{rel}: 模块就近契约非空行达 {len(non_empty)} 行（建议 ≤20 行，硬上限 {MAX_MODULE_AGENTS_NONEMPTY_LINES} 行），"
-                        f"请将机械规则升级至 `.harness-rules.json`，仅保留纯业务不变量与单测命令"
+                        f"{rel}: 模块就近契约非空行达 {len(non_empty_entries)} 行（建议 ≤20 行，硬上限 {MAX_MODULE_AGENTS_NONEMPTY_LINES} 行），"
+                        f"{AGENTS_REMEDIATION_HINT}"
                     )
+                if total_chars > MAX_MODULE_AGENTS_TOTAL_CHARS:
+                    problems.append(
+                        f"{rel}: 模块就近契约全文达 {total_chars} 字（建议 ≤{WARN_MODULE_AGENTS_TOTAL_CHARS} 字，硬上限 {MAX_MODULE_AGENTS_TOTAL_CHARS} 字），"
+                        f"{AGENTS_REMEDIATION_HINT}"
+                    )
+                if diff_only:
+                    for item in diff_long_lines:
+                        problems.append(
+                            f"{rel}:{item['line']}: 新增/修改单行达 {item['chars']} 字（增量硬上限 {MAX_MODULE_AGENTS_DIFF_LINE_CHARS} 字，防多条串烧），"
+                            f"{AGENTS_REMEDIATION_HINT}"
+                        )
+                else:
+                    reported_agent_lines: set[int] = set()
+                    for item in extreme_long_lines:
+                        reported_agent_lines.add(item["line"])
+                        problems.append(
+                            f"{rel}:{item['line']}: 单行达 {item['chars']} 字（极端串烧硬上限 {MAX_MODULE_AGENTS_LINE_CHARS} 字），"
+                            f"{AGENTS_REMEDIATION_HINT}"
+                        )
+                    for item in diff_long_lines:
+                        if item["line"] in reported_agent_lines:
+                            continue
+                        problems.append(
+                            f"{rel}:{item['line']}: 本分支新增/修改单行达 {item['chars']} 字（增量硬上限 {MAX_MODULE_AGENTS_DIFF_LINE_CHARS} 字，防多条串烧），"
+                            f"{AGENTS_REMEDIATION_HINT}"
+                        )
                 entry = parse_public_entry(txt)
                 if entry:
                     module_contracts[cur_dir.resolve()] = stem_without_ext(entry)

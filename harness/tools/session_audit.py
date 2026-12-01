@@ -37,6 +37,11 @@ COMPLETED_AT_RE = re.compile(r"Completed At:\s*([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:
 EXIT_CODE_RE = re.compile(r"Command exited with code ([1-9]\d*)")
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.S)
 SKILL_RE = re.compile(r"/skills/([A-Za-z0-9_.-]+)/SKILL\.md")
+PLAYBOOK_PATH_RE = re.compile(r"/harness/playbooks/([^/\s\"'\\]+\.md)")
+MOD_AGENTS_PATH_RE = re.compile(
+    r"/(?:src|bridge|backend|frontend|app|apps|packages|lib|cmd|internal|ios|macos|web)/.*/AGENTS\.md$"
+)
+DISTILL_CMD_RE = re.compile(r"\bws\s+line\s+(?:distill|finish)\b")
 HOME_PREFIX_RE = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/")
 CODE_PROJ_RE = re.compile(r"/(?:Users|home)/[A-Za-z0-9._-]+/code/(?:worktrees/)?([A-Za-z0-9_.-]+)")
 
@@ -459,6 +464,11 @@ def analyze_session(
     ws_cli_fails: Counter[str] = Counter()
     check_fail_reasons: Counter[str] = Counter()
     read_guard_buckets: Counter[str] = Counter()
+    playbook_index_reads = 0
+    playbook_card_reads: Counter[str] = Counter()
+    has_distill = False
+    edited_mod_agents = False
+    edited_harness_rules = False
 
     # 跟踪最近一次被沙箱拦的命令，识别紧随其后的 BypassSandbox 重试
     last_sandbox_cmd_ts: float | None = None
@@ -568,6 +578,25 @@ def analyze_session(
                 tc_str = json.dumps(tc, ensure_ascii=False)
                 for sm in SKILL_RE.findall(tc_str):
                     skills.add(sm)
+                if tn in ("read_file", "view_file"):
+                    rpath = str(unquote_arg(args_dict.get("Path") or args_dict.get("AbsolutePath")) or "")
+                    pm = PLAYBOOK_PATH_RE.search(rpath)
+                    if pm:
+                        pname = pm.group(1)
+                        if pname == "INDEX.md":
+                            playbook_index_reads += 1
+                        else:
+                            playbook_card_reads[pname] += 1
+                elif tn == "run_command":
+                    rcmd = str(unquote_arg(args_dict.get("CommandLine")) or "")
+                    if DISTILL_CMD_RE.search(rcmd):
+                        has_distill = True
+                elif tn in ("edit_file", "write_file", "create_file", "replace_file_content", "multi_replace_file_content"):
+                    epath = str(unquote_arg(args_dict.get("Path") or args_dict.get("TargetFile")) or "")
+                    if epath.endswith(".harness-rules.json"):
+                        edited_harness_rules = True
+                    elif MOD_AGENTS_PATH_RE.search(epath):
+                        edited_mod_agents = True
 
             # 配对紧随其后的 GENERIC 工具结果（按发射顺序 1-to-1 对齐，跳过插队的 SYSTEM_MESSAGE）
             if tcs:
@@ -909,13 +938,60 @@ def analyze_session(
         "ws_cli_fails": dict(ws_cli_fails),
         "check_fail_reasons": dict(check_fail_reasons),
         "read_guard_buckets": dict(read_guard_buckets),
+        "learning": {
+            "playbook_index_reads": playbook_index_reads,
+            "playbook_card_reads": dict(playbook_card_reads),
+            "has_distill": has_distill,
+            "has_compound_learn": "compound-learn" in skills,
+            "edited_mod_agents": edited_mod_agents,
+            "edited_harness_rules": edited_harness_rules,
+        },
     }
+
+
+def list_hub_playbook_cards() -> list[str]:
+    env_pb = os.environ.get("WS_PLAYBOOKS_DIR")
+    pb_dir = Path(env_pb).expanduser().resolve() if env_pb else (HUB_ROOT / "harness" / "playbooks")
+    if not pb_dir.is_dir():
+        return []
+    return sorted(p.name for p in pb_dir.glob("*.md") if p.name != "INDEX.md")
+
+
+def load_hub_watchlist_health(state_dir: Path | None) -> dict[str, Any]:
+    env_wl = os.environ.get("WS_LEARN_HUB_WATCHLIST")
+    if env_wl:
+        wl_path = Path(env_wl).expanduser().resolve()
+    else:
+        wl_path = (state_dir or DEFAULT_STATE_DIR) / "watchlist.json"
+    data = load_json(wl_path, {})
+    items = data.get("items") if isinstance(data, dict) else {}
+    if not isinstance(items, dict):
+        items = {}
+    ready: list[dict[str, Any]] = []
+    watching = 0
+    for slug, it in items.items():
+        if not isinstance(it, dict):
+            continue
+        cnt = int(it.get("count") or 1)
+        if cnt >= 2:
+            ready.append(
+                {
+                    "slug": str(it.get("slug") or slug),
+                    "count": cnt,
+                    "summary": redact_text(str(it.get("summary") or ""), 120),
+                }
+            )
+        else:
+            watching += 1
+    ready.sort(key=lambda x: (-x["count"], x["slug"]))
+    return {"ready": ready, "watching_count": watching}
 
 
 def aggregate_batch(
     results: list[dict[str, Any]],
     meta: dict[str, Any],
     registered_projects: set[str],
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     valid = [r for r in results if not r.get("empty")]
     mains = [r for r in valid if r["kind"] == "main"]
@@ -1115,9 +1191,26 @@ def aggregate_batch(
     cache_ratio = round(total_cache / max(total_in + total_cache, 1) * 100.0, 1)
 
     skill_counts: Counter[str] = Counter()
+    pb_index_reads = 0
+    pb_card_reads: Counter[str] = Counter()
     for r in valid:
         for sk in r["skills"]:
             skill_counts[sk] += 1
+        lr = r.get("learning") or {}
+        pb_index_reads += int(lr.get("playbook_index_reads") or 0)
+        pb_card_reads.update(lr.get("playbook_card_reads") or {})
+
+    all_hub_cards = list_hub_playbook_cards()
+    cold_cards = [c for c in all_hub_cards if pb_card_reads.get(c, 0) == 0]
+    biz_distill_mains = [
+        r for r in mains
+        if r["project"] != HUB_ROOT.name and bool((r.get("learning") or {}).get("has_distill"))
+    ]
+    distill_total = len(biz_distill_mains)
+    distill_with_skill = sum(1 for r in biz_distill_mains if (r.get("learning") or {}).get("has_compound_learn"))
+    distill_with_mod_agents = sum(1 for r in biz_distill_mains if (r.get("learning") or {}).get("edited_mod_agents"))
+    distill_with_rules = sum(1 for r in biz_distill_mains if (r.get("learning") or {}).get("edited_harness_rules"))
+    hub_wl_health = load_hub_watchlist_health(state_dir)
 
     return {
         "meta": meta,
@@ -1188,6 +1281,17 @@ def aggregate_batch(
             "correction_samples": all_corrections[:15],
         },
         "skills": dict(skill_counts.most_common(20)),
+        "learning_health": {
+            "playbook_index_reads": pb_index_reads,
+            "playbook_card_reads": dict(pb_card_reads.most_common(20)),
+            "cold_playbook_cards": cold_cards,
+            "biz_distill_sessions": distill_total,
+            "distill_with_compound_learn": distill_with_skill,
+            "distill_with_mod_agents": distill_with_mod_agents,
+            "distill_with_harness_rules": distill_with_rules,
+            "hub_watchlist_ready": hub_wl_health["ready"],
+            "hub_watchlist_watching_count": hub_wl_health["watching_count"],
+        },
         "projects": project_rows,
     }
 
@@ -1365,6 +1469,37 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     if summary["skills"]:
         sk_str = "、".join(f"`{k}` ({v})" for k, v in list(summary["skills"].items())[:12])
         lines += ["", "## 五、技能真实激活热度", "", f"- {sk_str}"]
+
+    lh = summary.get("learning_health") or {}
+    has_lh = bool(
+        lh.get("playbook_index_reads")
+        or lh.get("playbook_card_reads")
+        or lh.get("biz_distill_sessions")
+        or lh.get("hub_watchlist_ready")
+        or lh.get("hub_watchlist_watching_count")
+    )
+    if has_lh:
+        lines += ["", "### 5.1 沉淀质量与错法卡命中体检", ""]
+        pb_cards = lh.get("playbook_card_reads") or {}
+        cold_cards = lh.get("cold_playbook_cards") or []
+        if lh.get("playbook_index_reads") or pb_cards:
+            hot_str = "、".join(f"`{k}` ({v})" for k, v in list(pb_cards.items())[:10]) if pb_cards else "无"
+            lines.append(f"- **母仓错法卡命中**：`INDEX.md` 读取 {lh.get('playbook_index_reads', 0)} 次；卡片读取：{hot_str}")
+            if cold_cards:
+                cold_str = "、".join(f"`{c}`" for c in cold_cards[:10])
+                lines.append(f"- **本批 0 命中冷卡（定期评估合并或退场）**：{cold_str}")
+        dtot = int(lh.get("biz_distill_sessions") or 0)
+        if dtot > 0:
+            lines.append(
+                f"- **业务收线沉淀结构**：共 {dtot} 次收线｜加载 `compound-learn` {lh.get('distill_with_compound_learn', 0)}/{dtot}｜"
+                f"改模块 `AGENTS.md` {lh.get('distill_with_mod_agents', 0)}/{dtot} vs 改 `.harness-rules.json` {lh.get('distill_with_harness_rules', 0)}/{dtot}"
+            )
+        wl_ready = lh.get("hub_watchlist_ready") or []
+        wl_watching = int(lh.get("hub_watchlist_watching_count") or 0)
+        if wl_ready or wl_watching:
+            lines.append(f"- **母仓观察单**：待晋升（`count >= 2`）**{len(wl_ready)}** 项，观察中（`1/2`）{wl_watching} 项")
+            for item in wl_ready[:8]:
+                lines.append(f"  - `[待晋升 x{item['count']}]` `{item['slug']}`: {item['summary']}")
 
     if fr["correction_samples"]:
         lines += ["", f"## 六、用户纠偏高信号抽样（共 {fr['corrections_count']} 条，展示前 {len(fr['correction_samples'])} 条）", ""]
@@ -1653,7 +1788,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
         "skipped_minor_tail": skipped_minor_tail,
         "watermark_state": wm_state,
     }
-    summary = aggregate_batch(results, meta=meta, registered_projects=registered_projects)
+    summary = aggregate_batch(results, meta=meta, registered_projects=registered_projects, state_dir=state_dir)
     md_text = render_markdown_report(summary)
 
     reports_dir = state_dir / "reports"

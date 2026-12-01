@@ -63,7 +63,7 @@
       "id": "domain-no-io",
       "from": ["src/domain/**"],
       "forbid_imports": ["src/infra/**", "httpx", "requests", "sqlalchemy"],
-      "message": "domain 纯计算核严禁依赖 infra 或外部 I/O 库"
+      "message": "domain 纯计算核严禁依赖 infra 或外部 I/O 库；请把外部数据在 app/infra 预取后以纯参数传入"
     }
   ],
   "pattern_bans": [
@@ -72,7 +72,7 @@
       "paths": ["src/**/*.{ts,tsx}"],
       "allow_in": ["src/framework/**"],
       "regex": "\\buseEffect\\s*\\(",
-      "message": "业务代码禁用原生 useEffect，请改用 src/framework 受控封装"
+      "message": "业务代码禁用原生 useEffect，请改用 src/framework 受控封装（报错即规则：写清禁什么 + 正确替代写法）"
     }
   ]
 }
@@ -82,13 +82,15 @@
 
 ---
 
-## 4. `src/<module>/AGENTS.md`（复杂核心模块极薄备忘，按需创建，建议 ≤20 行 / 硬上限 25 非空行）
+## 4. `src/<module>/AGENTS.md`（复杂核心模块极薄备忘，按需创建，≤25 非空行、1 条 ≤1 句禁串烧）
+
+> 软警：单行 >120 字或全文 >1800 字；硬拦：>25 非空行、增量新行 >160 字、全量极端 >240 字或全文 >3200 字。测试已兜住的局部实现细节一律不写。
 
 ```markdown
 # Module: <模块名>
 
 - **职责与禁区**：负责 ...；绝不负责 ...（机械边界与公开入口统一维护于 `.harness-rules.json`）。
-- **核心业务不变量（静态规则拦不住的领域坑）**：
+- **核心业务不变量（仅留测试与静态规则兜不住的全局领域坑，1 条 ≤1 句）**：
   1. <例如：所有高精度数值字段必须统一经指定舍入函数处理，严禁裸浮点运算>
   2. <例如：本模块只追加历史记录正本，禁止原地 UPDATE 已归档快照>
 - **单模块验证命令**：`pnpm test src/<module>`
